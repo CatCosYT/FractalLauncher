@@ -4,8 +4,8 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import {
 	Aperture, Bone, Bookmark, Box, Camera, Check, Crosshair, FileJson, Footprints,
 	Gauge, Hand, Layers, LayoutGrid, Maximize2, Minimize2, Pause, Play, RefreshCw,
-	RotateCcw, Save, Shuffle, SlidersHorizontal, Sparkles, Sun, Trash2, Upload, Wind, X, Zap,
-	ArrowUp, ChevronsDown, Music, Waves
+	RotateCcw, Save, Shield, Shuffle, SlidersHorizontal, Sparkles, Sun, Trash2, Upload,
+	Wind, X, Zap, ArrowUp, ChevronsDown, Music, Waves
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import "../styles/skin3d.css";
@@ -22,13 +22,14 @@ interface StudioState {
 	selected: BoneId | null; autoOrbit: boolean; orbitSpeed: number; distance: number;
 	elevation: number; fov: number; theme: ThemeId; keyLight: number; rimLight: number;
 	lightAngle: number; exposure: number; glow: number; fog: number; particles: number;
-	rays: number; grid: boolean; wireframe: boolean; overlays: boolean; quality: QualityId;
+	rays: number; grid: boolean; wireframe: boolean; overlays: boolean; cape: boolean; quality: QualityId;
 }
 interface PoseSlot { id: string; name: string; createdAt: number; state: StudioState; camAz: number; }
 interface BoneRig { pivot: THREE.Group; meshes: THREE.Mesh[]; mats: THREE.MeshStandardMaterial[]; }
 interface CharRig {
 	group: THREE.Group; bones: Record<BoneId, BoneRig>; meshes: THREE.Mesh[];
-	overlayMeshes: THREE.Mesh[]; mats: THREE.MeshStandardMaterial[]; texture: THREE.Texture;
+	overlayMeshes: THREE.Mesh[]; capePivot: THREE.Group | null; capeMeshes: THREE.Mesh[];
+	mats: THREE.MeshStandardMaterial[]; texture: THREE.Texture; capeTexture: THREE.Texture | null;
 }
 interface World {
 	renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera;
@@ -42,11 +43,11 @@ interface World {
 	down: { x: number; y: number; bone: BoneId | null } | null; hover: BoneId | null;
 	animT: number; raf: number; disposed: boolean;
 	vel: Record<BoneId, SpringVel>;
-	rootSpring: { y: { v: number }; x: { v: number }; rx: { v: number }; rz: { v: number }; c: { v: number } };
-	rootX: number; rootRX: number; rootRZ: number; crouch: number;
+	rootSpring: { y: { v: number }; x: { v: number }; rx: { v: number }; rz: { v: number }; c: { v: number }; cape: { v: number } };
+	rootX: number; rootRX: number; rootRZ: number; crouch: number; capeAngle: number;
 	rate: number; timeScale: number;
 	emote: { idx: number; start: number; total: number } | null; nextEmote: number; lastEmote: number;
-	last: { theme: ThemeId | ""; quality: QualityId | ""; wire: boolean; overlays: boolean; grid: boolean; fov: number; particles: number };
+	last: { theme: ThemeId | ""; quality: QualityId | ""; wire: boolean; overlays: boolean; cape: boolean; grid: boolean; fov: number; particles: number };
 }
 
 const LS_STATE = "fl_skin3d_studio_v4";
@@ -72,14 +73,6 @@ const RANDOM_RANGE: Record<BoneId, [Vec3, Vec3]> = {
 	legR: [[-1.1, -0.6, -0.5], [1.1, 0.6, 0.5]],
 	legL: [[-1.1, -0.6, -0.5], [1.1, 0.6, 0.5]]
 };
-const IDLE_EMOTES: Pose[] = [
-	{ ...zeroPose(), armR: [-1.25, 0.35, 0.95], armL: [-1.25, -0.35, -0.95], head: [0.12, 0, 0] },
-	{ ...zeroPose(), armR: [-0.2, 0, -2.35], head: [0, 0, 0.12] },
-	{ ...zeroPose(), armR: [-0.5, 0, -0.55], armL: [-0.5, 0, 0.55] },
-	{ ...zeroPose(), head: [0, 0.7, 0], torso: [0, 0.15, 0] },
-	{ ...zeroPose(), head: [0, -0.7, 0], torso: [0, -0.15, 0] },
-	{ ...zeroPose(), head: [0, 0, 0.35] }
-];
 
 const THEMES: Record<ThemeId, {
 	labelKey: string; key: string; rim: string; fill: string; hemi: string;
@@ -145,7 +138,7 @@ const DEFAULT_STATE: StudioState = {
 	autoOrbit: false, orbitSpeed: 0.7, distance: 54, elevation: 12, fov: 38,
 	theme: "neon", keyLight: 1, rimLight: 1, lightAngle: 35, exposure: 1.15,
 	glow: 1, fog: 0.35, particles: 220, rays: 0.6, grid: true,
-	wireframe: false, overlays: true, quality: "balanced"
+	wireframe: false, overlays: true, cape: true, quality: "balanced"
 };
 function sanitizeState(raw: any): StudioState {
 	const d = DEFAULT_STATE;
@@ -178,6 +171,7 @@ function sanitizeState(raw: any): StudioState {
 		grid: raw?.grid !== false,
 		wireframe: Boolean(raw?.wireframe),
 		overlays: raw?.overlays !== false,
+		cape: raw?.cape !== false,
 		quality: pick(raw?.quality, ["eco", "balanced", "ultra"] as const, d.quality)
 	};
 }
@@ -225,6 +219,32 @@ function buildBoxGeo(w: number, h: number, d: number, u: number, v: number, tw: 
 	g.translate(cx, cy, cz);
 	return g;
 }
+
+function buildCapeGeo(tw: number, th: number): THREE.BufferGeometry {
+	const g = new THREE.BoxGeometry(10, 16, 1);
+	const s = tw * 17 === th * 22 ? tw / 22 : tw / 64;
+	const rects: [number, number, number, number, boolean][] = [
+		[0, 1, 1, 16, false],
+		[11, 1, 1, 16, false],
+		[1, 0, 10, 1, false],
+		[11, 0, 10, 1, true],
+		[12, 1, 10, 16, false],
+		[1, 1, 10, 16, false]
+	];
+	const uv = g.attributes.uv as THREE.BufferAttribute;
+	rects.forEach(([rx, ry, rw, rh, flip], i) => {
+		const u0 = (rx * s) / tw, u1 = ((rx + rw) * s) / tw;
+		const vT = 1 - (ry * s) / th, vB = 1 - ((ry + rh) * s) / th;
+		uv.setXY(i * 4 + 0, u0, flip ? vB : vT);
+		uv.setXY(i * 4 + 1, u1, flip ? vB : vT);
+		uv.setXY(i * 4 + 2, u0, flip ? vT : vB);
+		uv.setXY(i * 4 + 3, u1, flip ? vT : vB);
+	});
+	uv.needsUpdate = true;
+	g.translate(0, -8, -0.5);
+	return g;
+}
+
 function radialTexture(inner: string, outer: string): THREE.Texture {
 	const c = document.createElement("canvas");
 	c.width = c.height = 128;
@@ -316,7 +336,8 @@ function hexPoints(r: number): THREE.Vector3[] {
 	}
 	return pts;
 }
-function buildCharacter(tex: THREE.Texture, slim: boolean): CharRig {
+
+function buildCharacter(tex: THREE.Texture, slim: boolean, capeTex: THREE.Texture | null): CharRig {
 	const img = tex.image as { width: number; height: number };
 	const tw = img.width, th = img.height;
 	const legacy = th * 2 === tw;
@@ -325,6 +346,7 @@ function buildCharacter(tex: THREE.Texture, slim: boolean): CharRig {
 	const group = new THREE.Group();
 	const meshes: THREE.Mesh[] = [];
 	const overlayMeshes: THREE.Mesh[] = [];
+	const capeMeshes: THREE.Mesh[] = [];
 	const mats: THREE.MeshStandardMaterial[] = [];
 	const mkMat = (overlay: boolean, mirror = false) => {
 		const m = new THREE.MeshStandardMaterial({
@@ -382,8 +404,29 @@ function buildCharacter(tex: THREE.Texture, slim: boolean): CharRig {
 			{ w: 4, h: 12, d: 4, u: 16, v: 48, cx: 0, cy: -6, cz: 0 },
 			{ w: 4, h: 12, d: 4, u: 0, v: 48, cx: 0, cy: -6, cz: 0, inflate: 0.25, overlay: true }
 		]);
-	return { group, bones: { head, torso, armL, armR, legL, legR }, meshes, overlayMeshes, mats, texture: tex };
+
+	let capePivot: THREE.Group | null = null;
+	if (capeTex?.image) {
+		const cImg = capeTex.image as { width: number; height: number };
+		capePivot = new THREE.Group();
+		capePivot.position.set(0, 12, -2);
+		const capeMat = new THREE.MeshStandardMaterial({
+			map: capeTex, transparent: true, alphaTest: 0.5,
+			side: THREE.DoubleSide, roughness: 0.82, metalness: 0.06, emissiveIntensity: 0
+		});
+		mats.push(capeMat);
+		const capeMesh = new THREE.Mesh(buildCapeGeo(cImg.width, cImg.height), capeMat);
+		capePivot.add(capeMesh);
+		capeMeshes.push(capeMesh);
+		torso.pivot.add(capePivot);
+	}
+
+	return {
+		group, bones: { head, torso, armL, armR, legL, legR },
+		meshes, overlayMeshes, capePivot, capeMeshes, mats, texture: tex, capeTexture: capeTex
+	};
 }
+
 function disposeChar(char: CharRig) {
 	char.group.traverse(o => {
 		const m = o as THREE.Mesh;
@@ -391,11 +434,12 @@ function disposeChar(char: CharRig) {
 	});
 	char.mats.forEach(m => m.dispose());
 	char.texture.dispose();
-}const TAU = Math.PI * 2;
+	char.capeTexture?.dispose();
+}
+
+const TAU = Math.PI * 2;
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 const sstep = (a: number, b: number, x: number) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
-const noise1 = (t: number, seed: number) =>
-	(Math.sin(t + seed * 12.9) + 0.5 * Math.sin(t * 1.93 + seed * 7.7) + 0.25 * Math.sin(t * 3.71 + seed * 3.3)) / 1.75;
 
 interface SpringVel { x: { v: number }; y: { v: number }; z: { v: number } }
 function zeroVel(): Record<BoneId, SpringVel> {
@@ -436,7 +480,7 @@ const EMOTE_DEFS: EmoteDef[] = [
 		wiggle: (p, t, w) => { p.armR[2] += Math.sin(t * 9) * 0.1 * w; p.armR[0] += Math.sin(t * 9 + 1) * 0.06 * w; } }
 ];
 
-interface AnimFrame { pose: Pose; bob: number; sway: number; lean: number; roll: number; crouch: number }
+interface AnimFrame { pose: Pose; bob: number; sway: number; lean: number; roll: number; crouch: number; cape: number }
 
 function animTargets(anim: AnimId, t: number, amp: number): AnimFrame {
 	const A = amp;
@@ -444,7 +488,6 @@ function animTargets(anim: AnimId, t: number, amp: number): AnimFrame {
 	const c = Math.cos(t);
 	const c2 = Math.cos(t * 2);
 
-	// Gait uses one shared phase: opposite limbs move together naturally.
 	const gait = (phase: number, secondary = 0) =>
 		Math.sin(phase) + secondary * Math.sin(phase * 2);
 
@@ -463,7 +506,8 @@ function animTargets(anim: AnimId, t: number, amp: number): AnimFrame {
 			},
 			bob: (0.5 + 0.5 * c2) * 0.48 * A,
 			sway: s * 0.12 * A,
-			lean: 0, roll: 0, crouch: 0
+			lean: 0, roll: 0, crouch: 0,
+			cape: 0.24 + Math.abs(s) * 0.14 * A
 		};
 	}
 
@@ -483,7 +527,8 @@ function animTargets(anim: AnimId, t: number, amp: number): AnimFrame {
 			},
 			bob: (0.25 + flight * 0.75) * 1.05 * A,
 			sway: s * 0.2 * A,
-			lean: 0.025 * A, roll: 0, crouch: 0
+			lean: 0.025 * A, roll: 0, crouch: 0,
+			cape: 0.52 + Math.sin(t * 2) * 0.12 * A
 		};
 	}
 
@@ -499,12 +544,12 @@ function animTargets(anim: AnimId, t: number, amp: number): AnimFrame {
 				head: [-0.29, -Math.sin(t) * 0.018, 0]
 			},
 			bob: (0.5 + 0.5 * c2) * 0.16 * A,
-			sway: s * 0.07 * A, lean: 0, roll: 0, crouch: 2.7
+			sway: s * 0.07 * A, lean: 0, roll: 0, crouch: 2.7,
+			cape: 0.14
 		};
 	}
 
 	if (anim === "jump") {
-		// A complete, repeatable jump cycle with distinct anticipation, flight and landing.
 		const u = ((t % TAU) + TAU) % TAU / TAU;
 		const anticipation = sstep(0.02, 0.18, u) * (1 - sstep(0.18, 0.29, u));
 		const flight = sstep(0.31, 0.39, u) * (1 - sstep(0.66, 0.75, u));
@@ -521,7 +566,8 @@ function animTargets(anim: AnimId, t: number, amp: number): AnimFrame {
 			},
 			bob: arc * 7.2 * A,
 			sway: 0, lean: 0.025 * flight, roll: 0,
-			crouch: 2.4 * anticipation + 1.2 * landing
+			crouch: 2.4 * anticipation + 1.2 * landing,
+			cape: 0.22 + arc * 0.52 * A
 		};
 	}
 
@@ -538,7 +584,8 @@ function animTargets(anim: AnimId, t: number, amp: number): AnimFrame {
 			},
 			bob: 7.5 + Math.sin(t * 0.8) * 0.45,
 			sway: Math.sin(t * 0.45) * 0.22,
-			lean: 1.12, roll: Math.sin(t * 0.8) * 0.025, crouch: 0
+			lean: 1.12, roll: Math.sin(t * 0.8) * 0.025, crouch: 0,
+			cape: 0.16 + Math.sin(t * 1.7) * 0.08
 		};
 	}
 
@@ -556,7 +603,8 @@ function animTargets(anim: AnimId, t: number, amp: number): AnimFrame {
 				head: [0.05 * Math.sin(t * 1.7), sway * 0.1, Math.sin(t * 1.7) * 0.06]
 			},
 			bob: (0.5 + 0.5 * Math.cos(t * 3.4)) * 0.8 * A,
-			sway: sway * 0.65 * A, lean: 0, roll: Math.sin(t * 1.7) * 0.035, crouch: 0
+			sway: sway * 0.65 * A, lean: 0, roll: Math.sin(t * 1.7) * 0.035, crouch: 0,
+			cape: 0.14 + Math.abs(Math.sin(t * 1.7)) * 0.16 * A
 		};
 	}
 
@@ -571,11 +619,11 @@ function animTargets(anim: AnimId, t: number, amp: number): AnimFrame {
 				legR: [0.015, 0, 0.025], legL: [-0.015, 0, -0.025]
 			},
 			bob: Math.sin(t * 0.75) * 0.12,
-			sway: 0.12, lean: 0, roll: 0.01, crouch: 0
+			sway: 0.12, lean: 0, roll: 0.01, crouch: 0,
+			cape: 0.1
 		};
 	}
 
-	// Quiet idle: breathing and tiny weight shifts, without large random gestures.
 	const breath = Math.sin(t * 0.72);
 	const weight = Math.sin(t * 0.19);
 	const micro = Math.sin(t * 0.43 + 1.2);
@@ -589,7 +637,8 @@ function animTargets(anim: AnimId, t: number, amp: number): AnimFrame {
 			legL: [-weight * 0.018, 0, -0.018 + weight * 0.012]
 		},
 		bob: breath * 0.11,
-		sway: weight * 0.16, lean: 0, roll: -weight * 0.006, crouch: 0
+		sway: weight * 0.16, lean: 0, roll: -weight * 0.006, crouch: 0,
+		cape: 0.08 + breath * 0.02
 	};
 }
 
@@ -635,8 +684,8 @@ function Sec({ icon, title, right, children }: { icon: ReactNode; title: string;
 	);
 }
 
-export default function Skin3DPreview({ skinUrl, model = "classic", username, onNotify }: {
-	skinUrl?: string; model?: "classic" | "slim"; username?: string; onNotify?: (msg: string) => void;
+export default function Skin3DPreview({ skinUrl, capeUrl, model = "classic", username, onNotify }: {
+	skinUrl?: string; capeUrl?: string; model?: "classic" | "slim"; username?: string; onNotify?: (msg: string) => void;
 }) {
 	const { t, locale } = useI18n();
 	const shellRef = useRef<HTMLDivElement | null>(null);
@@ -647,7 +696,7 @@ export default function Skin3DPreview({ skinUrl, model = "classic", username, on
 	const camAzRef = useRef(DEFAULT_CAM_AZ);
 	const lastCamSync = useRef(0);
 	const lastPoseSync = useRef(0);
-		const nameTagRef = useRef<HTMLDivElement | null>(null);
+	const nameTagRef = useRef<HTMLDivElement | null>(null);
 	const [boot] = useState(() => readPersisted());
 	const [state, setState] = useState<StudioState>(() => boot?.state ?? DEFAULT_STATE);
 	const stateRef = useRef(state);
@@ -692,7 +741,7 @@ export default function Skin3DPreview({ skinUrl, model = "classic", username, on
 		return () => ro.disconnect();
 	}, []);
 
-		useEffect(() => {
+	useEffect(() => {
 		const stage = stageRef.current;
 		if (!stage) return;
 		const stageEl = stage;
@@ -855,11 +904,11 @@ export default function Skin3DPreview({ skinUrl, model = "classic", username, on
 			ray: new THREE.Raycaster(), drag: null, down: null, hover: null,
 			animT: 0, raf: 0, disposed: false,
 			vel: zeroVel(),
-			rootSpring: { y: { v: 0 }, x: { v: 0 }, rx: { v: 0 }, rz: { v: 0 }, c: { v: 0 } },
-			rootX: 0, rootRX: 0, rootRZ: 0, crouch: 0,
+			rootSpring: { y: { v: 0 }, x: { v: 0 }, rx: { v: 0 }, rz: { v: 0 }, c: { v: 0 }, cape: { v: 0 } },
+			rootX: 0, rootRX: 0, rootRZ: 0, crouch: 0, capeAngle: 0.08,
 			rate: ANIM_RATE[init.anim] ?? 1, timeScale: init.paused ? 0 : 1,
 			emote: null, nextEmote: 9, lastEmote: -1,
-			last: { theme: "", quality: init.quality, wire: init.wireframe, overlays: init.overlays, grid: init.grid, fov: init.fov, particles: init.particles }
+			last: { theme: "", quality: init.quality, wire: init.wireframe, overlays: init.overlays, cape: init.cape, grid: init.grid, fov: init.fov, particles: init.particles }
 		};
 		worldRef.current = world;
 
@@ -1092,7 +1141,7 @@ export default function Skin3DPreview({ skinUrl, model = "classic", username, on
 				}
 				(pointGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
 			}
-						const char = world.char;
+			const char = world.char;
 			if (char) {
 				if (s.wireframe !== world.last.wire) {
 					char.mats.forEach(m => { m.wireframe = s.wireframe; });
@@ -1102,13 +1151,21 @@ export default function Skin3DPreview({ skinUrl, model = "classic", username, on
 					char.overlayMeshes.forEach(m => { m.visible = s.overlays; });
 					world.last.overlays = s.overlays;
 				}
-								world.rate = damp(world.rate, ANIM_RATE[s.anim] ?? 1, rateVel, 0.25, dt);
+				if (s.cape !== world.last.cape) {
+					char.capeMeshes.forEach(m => { m.visible = s.cape; });
+					world.last.cape = s.cape;
+				}
+				world.rate = damp(world.rate, ANIM_RATE[s.anim] ?? 1, rateVel, 0.25, dt);
 				world.timeScale = damp(world.timeScale, s.paused ? 0 : 1, tsVel, 0.22, dt);
 				if (s.anim !== "pose") world.animT += dt * world.rate * s.speed * world.timeScale;
 
 				let frame: AnimFrame;
 				if (s.anim === "pose") {
-					frame = { pose: poseRad.current, bob: 0, sway: 0, lean: 0, roll: 0, crouch: 0 };
+					frame = {
+						pose: poseRad.current,
+						bob: 0, sway: 0, lean: 0, roll: 0, crouch: 0,
+						cape: 0.12 + Math.max(0, poseRad.current.torso[0]) * 0.35
+					};
 				} else {
 					frame = animTargets(s.anim, world.animT, s.amplitude);
 					if (s.anim === "idle") {
@@ -1141,7 +1198,7 @@ export default function Skin3DPreview({ skinUrl, model = "classic", username, on
 						world.nextEmote = world.animT + 2.5;
 					}
 					if (s.anim === "idle" || s.anim === "wave") {
-												const camAz = Math.atan2(camera.position.z - controls.target.z, camera.position.x - controls.target.x);
+						const camAz = Math.atan2(camera.position.z - controls.target.z, camera.position.x - controls.target.x);
 						const yaw = wrapRad(Math.PI / 2 - camAz);
 						frame.pose.head[1] += THREE.MathUtils.clamp(yaw, -0.45, 0.45) * 0.18 * (1 - sstep(0.6, 1.5, Math.abs(yaw)));
 					}
@@ -1166,7 +1223,11 @@ export default function Skin3DPreview({ skinUrl, model = "classic", username, on
 				world.rootRX = damp(world.rootRX, frame.lean, world.rootSpring.rx, 0.32, dt);
 				world.rootRZ = damp(world.rootRZ, frame.roll, world.rootSpring.rz, 0.25, dt);
 				world.crouch = damp(world.crouch, frame.crouch, world.rootSpring.c, 0.16, dt);
+				world.capeAngle = damp(world.capeAngle, frame.cape, world.rootSpring.cape, 0.14, dt);
 				char.bones.torso.pivot.position.y = 12 - world.crouch;
+				if (char.capePivot) {
+					char.capePivot.rotation.x = world.capeAngle;
+				}
 				const pulse = ambientOn ? 0.07 * Math.sin(tm * 5) : 0;
 				BONE_IDS.forEach(b => {
 					const tgt = b === s.selected ? 0.24 + pulse : b === world.hover ? 0.12 : 0;
@@ -1254,30 +1315,41 @@ export default function Skin3DPreview({ skinUrl, model = "classic", username, on
 		};
 	}, [restartKey, persistNow]);
 
-		useEffect(() => {
+	useEffect(() => {
 		const world = worldRef.current;
 		if (!world || failed) return;
 		let cancelled = false;
 		setSkinLoading(true);
-		const install = (tex: THREE.Texture) => {
-			if (cancelled || world.disposed) { tex.dispose(); return; }
-			tex.colorSpace = THREE.SRGBColorSpace;
-			tex.magFilter = THREE.NearestFilter;
-			tex.minFilter = THREE.NearestFilter;
-			tex.generateMipmaps = false;
-			tex.needsUpdate = true;
+		const prepTex = (t: THREE.Texture) => {
+			t.colorSpace = THREE.SRGBColorSpace;
+			t.magFilter = THREE.NearestFilter;
+			t.minFilter = THREE.NearestFilter;
+			t.generateMipmaps = false;
+			t.needsUpdate = true;
+			return t;
+		};
+		const install = (tex: THREE.Texture, capeTex: THREE.Texture | null) => {
+			if (cancelled || world.disposed) {
+				tex.dispose();
+				capeTex?.dispose();
+				return;
+			}
+			prepTex(tex);
+			if (capeTex) prepTex(capeTex);
 			if (world.char) {
 				world.root.remove(world.char.group);
 				disposeChar(world.char);
 			}
 			const s = stateRef.current;
-			const char = buildCharacter(tex, model === "slim");
+			const char = buildCharacter(tex, model === "slim", capeTex);
 			BONE_IDS.forEach(b => { const v = world.vel[b]; v.x.v = 0; v.y.v = 0; v.z.v = 0; });
 			const accent = THEMES[s.theme].a;
 			char.mats.forEach(m => { m.wireframe = s.wireframe; m.emissive.set(accent); m.emissiveIntensity = 0; });
 			char.overlayMeshes.forEach(m => { m.visible = s.overlays; });
+			char.capeMeshes.forEach(m => { m.visible = s.cape; });
 			world.last.wire = s.wireframe;
 			world.last.overlays = s.overlays;
+			world.last.cape = s.cape;
 			world.root.add(char.group);
 			world.char = char;
 			setSkinLoading(false);
@@ -1286,19 +1358,28 @@ export default function Skin3DPreview({ skinUrl, model = "classic", username, on
 		const url = skinUrl || fallbackUrl;
 		if (!loaderRef.current) loaderRef.current = new THREE.TextureLoader();
 		loaderRef.current.setCrossOrigin("anonymous");
-		loaderRef.current.loadAsync(url).then(install).catch(() => {
-			if (url !== fallbackUrl && loaderRef.current) {
-				loaderRef.current.loadAsync(fallbackUrl).then(install).catch(() => {
+		(async () => {
+			let tex: THREE.Texture;
+			try {
+				tex = await loaderRef.current!.loadAsync(url);
+			} catch {
+				try {
+					tex = await loaderRef.current!.loadAsync(fallbackUrl);
+				} catch {
 					if (!cancelled) setSkinLoading(false);
-				});
-			} else if (!cancelled) {
-				setSkinLoading(false);
+					return;
+				}
 			}
-		});
+			let capeTex: THREE.Texture | null = null;
+			if (capeUrl) {
+				try { capeTex = await loaderRef.current!.loadAsync(capeUrl); } catch { capeTex = null; }
+			}
+			install(tex, capeTex);
+		})();
 		return () => { cancelled = true; };
-	}, [skinUrl, model, failed, restartKey]);
+	}, [skinUrl, capeUrl, model, failed, restartKey]);
 
-		const applyCamera = (distance: number, elevation: number, azDeg?: number) => {
+	const applyCamera = (distance: number, elevation: number, azDeg?: number) => {
 		const w = worldRef.current;
 		if (!w) return;
 		const off = w.camera.position.clone().sub(w.controls.target);
@@ -1429,7 +1510,6 @@ export default function Skin3DPreview({ skinUrl, model = "classic", username, on
 		{ id: "dance", icon: Music, labelKey: "skin.anim.dance" },
 		{ id: "pose", icon: Bone, labelKey: "skin.anim.pose" }
 	];
-	const animLabel = (a: { labelKey: string }) => t(a.labelKey);
 	const animMeta = ANIMS.find(a => a.id === state.anim) || ANIMS[0];
 	const selectedLabel = state.selected ? t(BONES.find(b => b.id === state.selected)!.labelKey) : "";
 	const qualityLabel = t(`skin.quality.${state.quality}`).toUpperCase();
@@ -1538,6 +1618,7 @@ export default function Skin3DPreview({ skinUrl, model = "classic", username, on
 						<div className="s3d-toggles">
 							<Toggle icon={<Box size={12} />} label={t("skin.wireframe")} on={state.wireframe} onClick={() => patch({ wireframe: !state.wireframe })} />
 							<Toggle icon={<Layers size={12} />} label={t("skin.overlays")} on={state.overlays} onClick={() => patch({ overlays: !state.overlays })} />
+							{capeUrl && <Toggle icon={<Shield size={12} />} label={t("skin.cape")} on={state.cape} onClick={() => patch({ cape: !state.cape })} />}
 						</div>
 					</Sec>
 					<Sec icon={<Aperture size={13} />} title={t("skin.camera")}>

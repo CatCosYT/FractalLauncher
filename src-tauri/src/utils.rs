@@ -9,6 +9,7 @@ use std::sync::{
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
+use keyring::Entry;
 use md5::Md5;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, LOCATION};
 use reqwest::{Client, Method, StatusCode};
@@ -24,6 +25,116 @@ use url::Url;
 pub const MAX_REDIRECTS: usize = 8;
 pub const HASH_CHUNK_SIZE: usize = 64 * 1024;
 pub const USER_AGENT: &str = "FractalLauncher/0.6.0 (https://github.com/CatCosYT/FractalLauncher; catcosyt@gmail.com)";
+
+const KEYRING_CHUNK_UTF16_LIMIT: usize = 1000;
+
+#[derive(Serialize, Deserialize)]
+struct KeyringChunkManifest {
+	#[serde(rename = "__keyringChunks")]
+	chunks: usize,
+}
+
+fn keyring_chunk_key(key: &str, idx: usize) -> String {
+	format!("{key}:chunk:{idx}")
+}
+
+fn split_utf16_safe(s: &str, max_utf16_units: usize) -> Vec<String> {
+	let mut chunks = Vec::new();
+	let mut cur = String::new();
+	let mut units = 0usize;
+	for ch in s.chars() {
+		let u = ch.len_utf16();
+		if units + u > max_utf16_units && !cur.is_empty() {
+			chunks.push(std::mem::take(&mut cur));
+			units = 0;
+		}
+		cur.push(ch);
+		units += u;
+	}
+	if !cur.is_empty() {
+		chunks.push(cur);
+	}
+	chunks
+}
+
+fn read_keyring_chunk_count(service: &str, key: &str) -> usize {
+	Entry::new(service, key)
+		.ok()
+		.and_then(|e| e.get_password().ok())
+		.and_then(|raw| serde_json::from_str::<KeyringChunkManifest>(&raw).ok())
+		.map(|m| m.chunks)
+		.unwrap_or(0)
+}
+
+fn delete_keyring_chunks(service: &str, key: &str, from: usize, to: usize) {
+	for i in from..to {
+		if let Ok(e) = Entry::new(service, &keyring_chunk_key(key, i)) {
+			let _ = e.delete_credential();
+		}
+	}
+}
+
+pub fn keyring_read_json<T: for<'de> Deserialize<'de>>(service: &str, key: &str) -> Option<T> {
+	let raw = Entry::new(service, key).ok()?.get_password().ok()?;
+	if let Ok(manifest) = serde_json::from_str::<KeyringChunkManifest>(&raw) {
+		if manifest.chunks == 0 || manifest.chunks > 64 {
+			return None;
+		}
+		let mut assembled = String::new();
+		for i in 0..manifest.chunks {
+			let part = Entry::new(service, &keyring_chunk_key(key, i))
+				.ok()?
+				.get_password()
+				.ok()?;
+			assembled.push_str(&part);
+		}
+		return serde_json::from_str(&assembled).ok();
+	}
+	serde_json::from_str(&raw).ok()
+}
+
+pub fn keyring_save_json<T: Serialize>(service: &str, key: &str, value: &T) -> Result<(), String> {
+	let raw = serde_json::to_string(value).map_err(|e| e.to_string())?;
+	let prev_chunks = read_keyring_chunk_count(service, key);
+
+	if raw.encode_utf16().count() <= KEYRING_CHUNK_UTF16_LIMIT {
+		let entry = Entry::new(service, key).map_err(|e| e.to_string())?;
+		entry.set_password(&raw).map_err(|e| e.to_string())?;
+		delete_keyring_chunks(service, key, 0, prev_chunks);
+		return Ok(());
+	}
+
+	let chunks = split_utf16_safe(&raw, KEYRING_CHUNK_UTF16_LIMIT);
+	for (i, chunk) in chunks.iter().enumerate() {
+		let entry = Entry::new(service, &keyring_chunk_key(key, i)).map_err(|e| e.to_string())?;
+		if let Err(e) = entry.set_password(chunk) {
+			if prev_chunks == 0 {
+				delete_keyring_chunks(service, key, 0, i);
+			}
+			return Err(e.to_string());
+		}
+	}
+
+	let manifest = serde_json::to_string(&KeyringChunkManifest {
+		chunks: chunks.len(),
+	})
+	.map_err(|e| e.to_string())?;
+	let main_entry = Entry::new(service, key).map_err(|e| e.to_string())?;
+	main_entry.set_password(&manifest).map_err(|e| e.to_string())?;
+
+	if prev_chunks > chunks.len() {
+		delete_keyring_chunks(service, key, chunks.len(), prev_chunks);
+	}
+	Ok(())
+}
+
+pub fn keyring_delete_json(service: &str, key: &str) {
+	let prev_chunks = read_keyring_chunk_count(service, key);
+	if let Ok(entry) = Entry::new(service, key) {
+		let _ = entry.delete_credential();
+	}
+	delete_keyring_chunks(service, key, 0, prev_chunks);
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CurseForgeHash {
@@ -679,7 +790,6 @@ where
 
 	Ok(dest.to_path_buf())
 }
-
 
 pub async fn download_file(
 	client: &Client,

@@ -2917,7 +2917,7 @@ export default function App() {
 	const activeAccount = accountsState.active;
 	const sidebarAccountName = activeAccount?.username || playerName;
 	const sidebarAccountSub = activeAccount ? tr(PROVIDER_LABEL_KEY[activeAccount.provider]) : tr(PROVIDER_LABEL_KEY[accountMode]);
-	const sidebarSkinUrl = activeSkin?.skinUrl || activeSkin?.skinDataUrl;
+	const sidebarSkinUrl = activeSkin?.skinDataUrl || activeSkin?.skinUrl;
 	const sidebarSkinModel = activeSkin?.model || "classic";
 
 	const activeModalPackTask = selected
@@ -4744,7 +4744,7 @@ export default function App() {
 						{accountsState.accounts.length ? accountsState.accounts.map(acc => {
 							const isAct = acc.id === accountsState.activeId;
 							const info = isAct ? activeSkin : sidebarAccSkins[acc.id];
-							const headUrl = info?.skinUrl || info?.skinDataUrl;
+							const headUrl = info?.skinDataUrl || info?.skinUrl;
 							return (
 								<button
 									key={acc.id}

@@ -10,7 +10,6 @@ use axum::routing::get;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::Utc;
-use keyring::Entry;
 use rand::RngCore;
 use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
@@ -20,7 +19,10 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::msa_client_id;
-use crate::utils::{AppError, request_json, request_text};
+use crate::utils::{
+	AppError, keyring_delete_json, keyring_read_json, keyring_save_json, request_json,
+	request_text,
+};
 
 pub const MSA_REDIRECT_URI: &str = "http://localhost:17237/auth/callback";
 pub const MSA_LOCAL_PORT: u16 = 17237;
@@ -35,6 +37,7 @@ const XSTS_AUTH_URL: &str = "https://xsts.auth.xboxlive.com/xsts/authorize";
 const MC_LOGIN_URL: &str = "https://api.minecraftservices.com/authentication/login_with_xbox";
 const MC_PROFILE_URL: &str = "https://api.minecraftservices.com/minecraft/profile";
 const MC_SKINS_URL: &str = "https://api.minecraftservices.com/minecraft/profile/skins";
+const MC_CAPES_ACTIVE_URL: &str = "https://api.minecraftservices.com/minecraft/profile/capes/active";
 const MC_ENTITLEMENTS_URL: &str = "https://api.minecraftservices.com/entitlements/mcstore";
 
 const MSA_SCOPES: &str = "XboxLive.signin XboxLive.offline_access";
@@ -50,6 +53,26 @@ pub struct MsaAccount {
 	pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MsaProfileSkin {
+	pub id: String,
+	pub state: String,
+	pub url: String,
+	pub variant: String,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub texture_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MsaProfileCape {
+	pub id: String,
+	pub state: String,
+	pub url: String,
+	pub alias: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MsaSkinInfo {
@@ -62,6 +85,10 @@ pub struct MsaSkinInfo {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub cape_url: Option<String>,
 	pub has_skin: bool,
+	#[serde(default)]
+	pub skins: Vec<MsaProfileSkin>,
+	#[serde(default)]
+	pub capes: Vec<MsaProfileCape>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -130,13 +157,8 @@ fn generate_state() -> String {
 	URL_SAFE_NO_PAD.encode(buf)
 }
 
-fn keyring_entry() -> Option<Entry> {
-	Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()
-}
-
 pub fn read_msa_account() -> Option<MsaAccount> {
-	let raw = keyring_entry()?.get_password().ok()?;
-	let parsed: MsaAccount = serde_json::from_str(&raw).ok()?;
+	let parsed: MsaAccount = keyring_read_json(KEYRING_SERVICE, KEYRING_USER)?;
 	if parsed.access_token.is_empty() || parsed.uuid.is_empty() || parsed.username.is_empty() {
 		return None;
 	}
@@ -144,15 +166,11 @@ pub fn read_msa_account() -> Option<MsaAccount> {
 }
 
 pub fn save_msa_account(account: &MsaAccount) -> Result<(), String> {
-	let json = serde_json::to_string(account).map_err(|e| e.to_string())?;
-	let entry = Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())?;
-	entry.set_password(&json).map_err(|e| e.to_string())
+	keyring_save_json(KEYRING_SERVICE, KEYRING_USER, account)
 }
 
 pub fn delete_msa_account() {
-	if let Some(entry) = keyring_entry() {
-		let _ = entry.delete_credential();
-	}
+	keyring_delete_json(KEYRING_SERVICE, KEYRING_USER);
 }
 
 pub fn get_msa_state() -> MsaState {
@@ -213,6 +231,72 @@ pub async fn upload_msa_skin_bytes_for_token(
 		.bearer_auth(access_token)
 		.multipart(form)
 		.timeout(Duration::from_secs(30))
+		.send()
+		.await
+		.map_err(|e| e.to_string())?;
+	if !resp.status().is_success() {
+		let status = resp.status().as_u16();
+		let body = resp.text().await.unwrap_or_default();
+		return Err(format!("Minecraft API вернул HTTP {status}: {body}"));
+	}
+	Ok(())
+}
+
+pub async fn set_msa_skin_by_url_for_token(
+	http: &Client,
+	access_token: &str,
+	skin_url: &str,
+	variant: &str,
+) -> Result<(), String> {
+	let body = json!({
+		"variant": if variant.eq_ignore_ascii_case("slim") { "slim" } else { "classic" },
+		"url": skin_url
+	});
+	let resp = http
+		.post(MC_SKINS_URL)
+		.bearer_auth(access_token)
+		.json(&body)
+		.timeout(Duration::from_secs(20))
+		.send()
+		.await
+		.map_err(|e| e.to_string())?;
+	if !resp.status().is_success() {
+		let status = resp.status().as_u16();
+		let body = resp.text().await.unwrap_or_default();
+		return Err(format!("Minecraft API вернул HTTP {status}: {body}"));
+	}
+	Ok(())
+}
+
+pub async fn set_msa_active_cape_for_token(
+	http: &Client,
+	access_token: &str,
+	cape_id: &str,
+) -> Result<(), String> {
+	let resp = http
+		.put(MC_CAPES_ACTIVE_URL)
+		.bearer_auth(access_token)
+		.json(&json!({ "capeId": cape_id }))
+		.timeout(Duration::from_secs(20))
+		.send()
+		.await
+		.map_err(|e| e.to_string())?;
+	if !resp.status().is_success() {
+		let status = resp.status().as_u16();
+		let body = resp.text().await.unwrap_or_default();
+		return Err(format!("Minecraft API вернул HTTP {status}: {body}"));
+	}
+	Ok(())
+}
+
+pub async fn hide_msa_cape_for_token(
+	http: &Client,
+	access_token: &str,
+) -> Result<(), String> {
+	let resp = http
+		.delete(MC_CAPES_ACTIVE_URL)
+		.bearer_auth(access_token)
+		.timeout(Duration::from_secs(20))
 		.send()
 		.await
 		.map_err(|e| e.to_string())?;
@@ -706,7 +790,7 @@ pub async fn get_msa_skin_info_for_token(
 	);
 	let text = request_text(
 		http,
-		MC_SKINS_URL,
+		MC_PROFILE_URL,
 		Method::GET,
 		Some(headers),
 		None,
@@ -715,20 +799,79 @@ pub async fn get_msa_skin_info_for_token(
 	)
 	.await
 	.map_err(|e| e.to_string())?;
+
 	let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-	let skins = v.get("skins").and_then(|x| x.as_array()).cloned().unwrap_or_default();
-	let first = skins.first();
-	let skin_url = first.and_then(|s| s.get("url").and_then(|x| x.as_str()).map(String::from));
-	let skin_variant = first.and_then(|s| s.get("variant").and_then(|x| x.as_str()).map(String::from));
-	let capes = v.get("capes").and_then(|x| x.as_array()).cloned().unwrap_or_default();
-	let cape_url = capes.first().and_then(|c| c.get("url").and_then(|x| x.as_str()).map(String::from));
+
+	let skins: Vec<MsaProfileSkin> = v
+		.get("skins")
+		.and_then(|x| x.as_array())
+		.map(|arr| {
+			arr.iter()
+				.filter_map(|s| {
+					let url = s.get("url")?.as_str()?.replacen("http://", "https://", 1);
+					Some(MsaProfileSkin {
+						id: s.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+						state: s
+							.get("state")
+							.and_then(|x| x.as_str())
+							.unwrap_or("INACTIVE")
+							.to_string(),
+						url,
+						variant: s
+							.get("variant")
+							.and_then(|x| x.as_str())
+							.unwrap_or("CLASSIC")
+							.to_string(),
+						texture_key: s
+							.get("textureKey")
+							.and_then(|x| x.as_str())
+							.map(String::from),
+					})
+				})
+				.collect()
+		})
+		.unwrap_or_default();
+
+	let active_skin = skins
+		.iter()
+		.find(|s| s.state.eq_ignore_ascii_case("ACTIVE"))
+		.or_else(|| skins.first());
+
+	let capes: Vec<MsaProfileCape> = v
+		.get("capes")
+		.and_then(|x| x.as_array())
+		.map(|arr| {
+			arr.iter()
+				.filter_map(|c| {
+					let url = c.get("url")?.as_str()?.replacen("http://", "https://", 1);
+					Some(MsaProfileCape {
+						id: c.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+						state: c
+							.get("state")
+							.and_then(|x| x.as_str())
+							.unwrap_or("INACTIVE")
+							.to_string(),
+						url,
+						alias: c.get("alias").and_then(|x| x.as_str()).unwrap_or("Cape").to_string(),
+					})
+				})
+				.collect()
+		})
+		.unwrap_or_default();
+
+	let active_cape = capes
+		.iter()
+		.find(|c| c.state.eq_ignore_ascii_case("ACTIVE"));
+
 	Ok(MsaSkinInfo {
 		username: acc.username.clone(),
 		uuid: acc.uuid.clone(),
-		skin_url,
-		skin_variant,
-		cape_url,
-		has_skin: first.is_some(),
+		skin_url: active_skin.map(|s| s.url.clone()),
+		skin_variant: active_skin.map(|s| s.variant.clone()),
+		cape_url: active_cape.map(|c| c.url.clone()),
+		has_skin: active_skin.is_some(),
+		skins,
+		capes,
 	})
 }
 
@@ -746,32 +889,7 @@ pub async fn upload_msa_skin_for_token(
 	variant: &str,
 ) -> Result<(), String> {
 	let bytes = tokio::fs::read(file_path).await.map_err(|e| e.to_string())?;
-	if bytes.len() > 2 * 1024 * 1024 {
-		return Err("Файл скина не должен превышать 2 МБ.".into());
-	}
-	let form = reqwest::multipart::Form::new()
-		.text("variant", variant.to_string())
-		.part(
-			"file",
-			reqwest::multipart::Part::bytes(bytes)
-				.file_name("skin.png")
-				.mime_str("image/png")
-				.map_err(|e| e.to_string())?,
-		);
-	let resp = http
-		.post(MC_SKINS_URL)
-		.bearer_auth(access_token)
-		.multipart(form)
-		.timeout(Duration::from_secs(30))
-		.send()
-		.await
-		.map_err(|e| e.to_string())?;
-	if !resp.status().is_success() {
-		let status = resp.status().as_u16();
-		let body = resp.text().await.unwrap_or_default();
-		return Err(format!("Minecraft API вернул HTTP {status}: {body}"));
-	}
-	Ok(())
+	upload_msa_skin_bytes_for_token(http, access_token, bytes, variant).await
 }
 
 pub async fn upload_msa_skin(http: &Client, file_path: &str, variant: &str) -> Result<(), String> {

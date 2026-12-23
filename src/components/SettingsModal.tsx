@@ -358,7 +358,13 @@ export default function SettingsModal(props: Props) {
 
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
-			if (authOpen || accDropdownOpen || eulaReview || langPickerOpen) return;
+			if (
+				authOpen ||
+				accDropdownOpen ||
+				eulaReview ||
+				langPickerOpen ||
+				document.querySelector(".sls-edit-backdrop, .sls-studio-backdrop")
+			) return;
 			const mod = e.ctrlKey || e.metaKey;
 			if (e.key === "Escape") {
 				e.preventDefault(); e.stopPropagation();

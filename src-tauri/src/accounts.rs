@@ -1,13 +1,14 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-
-use chrono::Utc;
-use keyring::Entry;
-use serde::{Deserialize, Serialize};
-
-use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use chrono::Utc;
+use futures_util::future::join_all;
+use serde::{Deserialize, Serialize};
 
 use crate::config::{AppState, UserSettingsPatch, sanitize_player_name};
 use crate::ely::{
@@ -17,13 +18,12 @@ use crate::ely::{
 };
 use crate::msa::{
 	MsaAccount, complete_msa_login_raw, delete_msa_account, get_msa_skin_info_for_token,
-	read_msa_account, start_msa_callback_server, upload_msa_skin_bytes_for_token,
+	hide_msa_cape_for_token, read_msa_account, set_msa_active_cape_for_token,
+	set_msa_skin_by_url_for_token, start_msa_callback_server, upload_msa_skin_bytes_for_token,
 	validate_or_refresh_msa_account,
 };
-
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use crate::runtime::offline_uuid;
+use crate::utils::{keyring_delete_json, keyring_read_json, keyring_save_json};
 
 const KEYRING_SERVICE: &str = "FractalLauncher";
 
@@ -100,6 +100,29 @@ pub struct AccountActionResult {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AccountSkinHistoryItem {
+	pub id: String,
+	pub url: String,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub data_url: Option<String>,
+	pub model: String,
+	pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountCapeItem {
+	pub id: String,
+	pub alias: String,
+	pub url: String,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub data_url: Option<String>,
+	pub active: bool,
+	pub provider: AccountProvider,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UnifiedSkinInfo {
 	pub provider: AccountProvider,
 	pub username: String,
@@ -115,6 +138,10 @@ pub struct UnifiedSkinInfo {
 	pub has_skin: bool,
 	pub has_cape: bool,
 	pub can_upload: bool,
+	#[serde(default)]
+	pub skins_history: Vec<AccountSkinHistoryItem>,
+	#[serde(default)]
+	pub capes: Vec<AccountCapeItem>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -132,8 +159,6 @@ pub enum ResolvedLaunchAuth {
 	Msa(MsaAccount),
 }
 
-
-
 fn lock(state: &AppState) -> std::sync::MutexGuard<'_, ()> {
 	state.accounts_lock.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -143,24 +168,16 @@ fn secret_key(id: &str) -> String {
 }
 
 fn read_secret<T: for<'de> Deserialize<'de>>(id: &str) -> Option<T> {
-	let entry = Entry::new(KEYRING_SERVICE, &secret_key(id)).ok()?;
-	let raw = entry.get_password().ok()?;
-	serde_json::from_str(&raw).ok()
+	keyring_read_json(KEYRING_SERVICE, &secret_key(id))
 }
 
 fn save_secret<T: Serialize>(id: &str, value: &T) -> Result<(), String> {
-	let entry = Entry::new(KEYRING_SERVICE, &secret_key(id)).map_err(|e| e.to_string())?;
-	let raw = serde_json::to_string(value).map_err(|e| e.to_string())?;
-	entry.set_password(&raw).map_err(|e| e.to_string())
+	keyring_save_json(KEYRING_SERVICE, &secret_key(id), value)
 }
 
 fn delete_secret(id: &str) {
-	if let Ok(entry) = Entry::new(KEYRING_SERVICE, &secret_key(id)) {
-		let _ = entry.delete_credential();
-	}
+	keyring_delete_json(KEYRING_SERVICE, &secret_key(id));
 }
-
-
 
 fn read_store_raw(state: &AppState) -> AccountsStore {
 	let path = state.accounts_file();
@@ -171,12 +188,12 @@ fn read_store_raw(state: &AppState) -> AccountsStore {
 		return store;
 	}
 	let bak = path.with_extension("bak");
-	if let Ok(raw_bak) = fs::read_to_string(&bak) {
-		if let Ok(store) = serde_json::from_str::<AccountsStore>(&raw_bak) {
-			eprintln!("[accounts] accounts.json повреждён — восстановлен из accounts.bak");
-			let _ = fs::copy(&bak, &path);
-			return store;
-		}
+	if let Ok(raw_bak) = fs::read_to_string(&bak)
+		&& let Ok(store) = serde_json::from_str::<AccountsStore>(&raw_bak)
+	{
+		eprintln!("[accounts] accounts.json повреждён — восстановлен из accounts.bak");
+		let _ = fs::copy(&bak, &path);
+		return store;
 	}
 	let quarantine = state
 		.bootstrap_dir
@@ -234,7 +251,11 @@ fn load_and_migrate_store(state: &AppState) -> AccountsStore {
 
 	for acc in &mut store.accounts {
 		if acc.created_at.trim().is_empty() {
-			acc.created_at = if acc.updated_at.trim().is_empty() { now.clone() } else { acc.updated_at.clone() };
+			acc.created_at = if acc.updated_at.trim().is_empty() {
+				now.clone()
+			} else {
+				acc.updated_at.clone()
+			};
 			changed = true;
 		}
 	}
@@ -328,7 +349,11 @@ fn upsert_account(store: &mut AccountsStore, mut account: StoredAccount, set_act
 	let id = account.id.clone();
 	if let Some(pos) = store.accounts.iter().position(|a| a.id == id) {
 		let old = &store.accounts[pos];
-		account.created_at = if old.created_at.is_empty() { account.created_at.clone() } else { old.created_at.clone() };
+		account.created_at = if old.created_at.is_empty() {
+			account.created_at.clone()
+		} else {
+			old.created_at.clone()
+		};
 		account.last_used_at = old.last_used_at.clone();
 		account.label = old.label.clone();
 		store.accounts[pos] = account;
@@ -349,7 +374,11 @@ fn to_state(store: AccountsStore) -> AccountsState {
 		.as_deref()
 		.and_then(|id| store.accounts.iter().find(|a| a.id == id))
 		.cloned();
-	AccountsState { active_id: store.active_id, active, accounts: store.accounts }
+	AccountsState {
+		active_id: store.active_id,
+		active,
+		accounts: store.accounts,
+	}
 }
 
 fn touch_in(store: &mut AccountsStore, id: &str) {
@@ -357,7 +386,6 @@ fn touch_in(store: &mut AccountsStore, id: &str) {
 		acc.last_used_at = Some(Utc::now().to_rfc3339());
 	}
 }
-
 
 pub fn get_accounts_state(state: &AppState) -> AccountsState {
 	let _g = lock(state);
@@ -385,7 +413,11 @@ pub fn touch_account(state: &AppState, account_id: &str) -> Result<AccountsState
 	Ok(to_state(store))
 }
 
-pub fn set_account_label(state: &AppState, account_id: &str, label: Option<&str>) -> Result<AccountsState, String> {
+pub fn set_account_label(
+	state: &AppState,
+	account_id: &str,
+	label: Option<&str>,
+) -> Result<AccountsState, String> {
 	let _g = lock(state);
 	let mut store = load_and_migrate_store(state);
 	let cleaned = label
@@ -427,7 +459,10 @@ pub fn add_offline_account(state: &AppState, username: &str) -> Result<AccountAc
 	let clean = sanitize_player_name(username.trim());
 	if clean.len() < 3 {
 		return Ok(AccountActionResult {
-			ok: false, account: None, needs_two_factor: None, owns_game: None,
+			ok: false,
+			account: None,
+			needs_two_factor: None,
+			owns_game: None,
 			error: Some("Никнейм должен содержать минимум 3 символа (латиница, цифры, _).".into()),
 		});
 	}
@@ -436,15 +471,28 @@ pub fn add_offline_account(state: &AppState, username: &str) -> Result<AccountAc
 	let id = make_account_id(AccountProvider::Offline, &uuid);
 	let now = Utc::now().to_rfc3339();
 	let acc = StoredAccount {
-		id, provider: AccountProvider::Offline, username: clean, uuid,
-		updated_at: now.clone(), created_at: now, last_used_at: None, label: None,
-		owns_game: None, expires_at: None,
+		id,
+		provider: AccountProvider::Offline,
+		username: clean,
+		uuid,
+		updated_at: now.clone(),
+		created_at: now,
+		last_used_at: None,
+		label: None,
+		owns_game: None,
+		expires_at: None,
 	};
 	let mut store = load_and_migrate_store(state);
 	upsert_account(&mut store, acc.clone(), true);
 	write_store(state, &store)?;
 	sync_settings_with_active(state, &store);
-	Ok(AccountActionResult { ok: true, account: Some(acc), needs_two_factor: None, owns_game: None, error: None })
+	Ok(AccountActionResult {
+		ok: true,
+		account: Some(acc),
+		needs_two_factor: None,
+		owns_game: None,
+		error: None,
+	})
 }
 
 pub async fn add_ely_account(
@@ -453,7 +501,6 @@ pub async fn add_ely_account(
 	password: &str,
 	totp: Option<&str>,
 ) -> AccountActionResult {
-	// сетевой этап — БЕЗ удержания мьютекса (иначе future не Send)
 	match login_ely_raw(&state.http, &state.bootstrap_dir, username, password, totp).await {
 		Ok(raw_acc) => {
 			let _g = lock(state);
@@ -462,28 +509,53 @@ pub async fn add_ely_account(
 			let existed = store.accounts.iter().any(|a| a.id == id);
 			if let Err(e) = save_secret(&id, &raw_acc) {
 				return AccountActionResult {
-					ok: false, account: None, needs_two_factor: Some(false), owns_game: None,
+					ok: false,
+					account: None,
+					needs_two_factor: Some(false),
+					owns_game: None,
 					error: Some(format!("Не удалось сохранить сессию в хранилище системы: {e}")),
 				};
 			}
 			let pub_acc = StoredAccount {
-				id: id.clone(), provider: AccountProvider::Ely,
-				username: raw_acc.username, uuid: raw_acc.uuid,
-				updated_at: raw_acc.updated_at.clone(), created_at: raw_acc.updated_at,
-				last_used_at: None, label: None, owns_game: None, expires_at: None,
+				id: id.clone(),
+				provider: AccountProvider::Ely,
+				username: raw_acc.username,
+				uuid: raw_acc.uuid,
+				updated_at: raw_acc.updated_at.clone(),
+				created_at: raw_acc.updated_at,
+				last_used_at: None,
+				label: None,
+				owns_game: None,
+				expires_at: None,
 			};
 			upsert_account(&mut store, pub_acc.clone(), true);
 			if let Err(e) = write_store(state, &store) {
-				if !existed { delete_secret(&id); }
+				if !existed {
+					delete_secret(&id);
+				}
 				return AccountActionResult {
-					ok: false, account: None, needs_two_factor: Some(false), owns_game: None, error: Some(e),
+					ok: false,
+					account: None,
+					needs_two_factor: Some(false),
+					owns_game: None,
+					error: Some(e),
 				};
 			}
 			sync_settings_with_active(state, &store);
-			AccountActionResult { ok: true, account: Some(pub_acc), needs_two_factor: None, owns_game: None, error: None }
+			AccountActionResult {
+				ok: true,
+				account: Some(pub_acc),
+				needs_two_factor: None,
+				owns_game: None,
+				error: None,
+			}
 		}
 		Err((needs_2fa, msg)) => AccountActionResult {
-			ok: false, account: None, needs_two_factor: Some(needs_2fa), owns_game: None, error: Some(msg),
+			ok: false,
+			account: None,
+			needs_two_factor: Some(needs_2fa),
+			owns_game: None,
+			error: Some(msg),
 		},
 	}
 }
@@ -492,7 +564,13 @@ pub async fn add_msa_account(state: &AppState, open_url: impl FnOnce(&str)) -> A
 	let (url, _expected_state, verifier, rx, shutdown_tx) = match start_msa_callback_server().await {
 		Ok(v) => v,
 		Err(e) => {
-			return AccountActionResult { ok: false, account: None, needs_two_factor: None, owns_game: None, error: Some(e) };
+			return AccountActionResult {
+				ok: false,
+				account: None,
+				needs_two_factor: None,
+				owns_game: None,
+				error: Some(e),
+			};
 		}
 	};
 	open_url(&url);
@@ -501,17 +579,29 @@ pub async fn add_msa_account(state: &AppState, open_url: impl FnOnce(&str)) -> A
 	let code = match code_result {
 		Ok(Ok(Ok(c))) => c,
 		Ok(Ok(Err(e))) => {
-			return AccountActionResult { ok: false, account: None, needs_two_factor: None, owns_game: None, error: Some(e) };
+			return AccountActionResult {
+				ok: false,
+				account: None,
+				needs_two_factor: None,
+				owns_game: None,
+				error: Some(e),
+			};
 		}
 		Ok(Err(e)) => {
 			return AccountActionResult {
-				ok: false, account: None, needs_two_factor: None, owns_game: None,
+				ok: false,
+				account: None,
+				needs_two_factor: None,
+				owns_game: None,
 				error: Some(format!("Callback-сервер: {e}")),
 			};
 		}
 		Err(_) => {
 			return AccountActionResult {
-				ok: false, account: None, needs_two_factor: None, owns_game: None,
+				ok: false,
+				account: None,
+				needs_two_factor: None,
+				owns_game: None,
 				error: Some("Таймаут ожидания авторизации в браузере (10 минут).".into()),
 			};
 		}
@@ -525,30 +615,54 @@ pub async fn add_msa_account(state: &AppState, open_url: impl FnOnce(&str)) -> A
 			let existed = store.accounts.iter().any(|a| a.id == id);
 			if let Err(e) = save_secret(&id, &raw_acc) {
 				return AccountActionResult {
-					ok: false, account: None, needs_two_factor: None, owns_game: Some(owns_game),
+					ok: false,
+					account: None,
+					needs_two_factor: None,
+					owns_game: Some(owns_game),
 					error: Some(format!("Не удалось сохранить сессию в хранилище системы: {e}")),
 				};
 			}
 			let pub_acc = StoredAccount {
-				id: id.clone(), provider: AccountProvider::Msa,
-				username: raw_acc.username, uuid: raw_acc.uuid,
-				updated_at: raw_acc.updated_at.clone(), created_at: raw_acc.updated_at,
-				last_used_at: None, label: None,
-				owns_game: Some(owns_game), expires_at: Some(raw_acc.expires_at),
+				id: id.clone(),
+				provider: AccountProvider::Msa,
+				username: raw_acc.username,
+				uuid: raw_acc.uuid,
+				updated_at: raw_acc.updated_at.clone(),
+				created_at: raw_acc.updated_at,
+				last_used_at: None,
+				label: None,
+				owns_game: Some(owns_game),
+				expires_at: Some(raw_acc.expires_at),
 			};
 			upsert_account(&mut store, pub_acc.clone(), true);
 			if let Err(e) = write_store(state, &store) {
-				if !existed { delete_secret(&id); }
+				if !existed {
+					delete_secret(&id);
+				}
 				return AccountActionResult {
-					ok: false, account: None, needs_two_factor: None, owns_game: Some(owns_game), error: Some(e),
+					ok: false,
+					account: None,
+					needs_two_factor: None,
+					owns_game: Some(owns_game),
+					error: Some(e),
 				};
 			}
 			sync_settings_with_active(state, &store);
 			AccountActionResult {
-				ok: true, account: Some(pub_acc), needs_two_factor: None, owns_game: Some(owns_game), error: None,
+				ok: true,
+				account: Some(pub_acc),
+				needs_two_factor: None,
+				owns_game: Some(owns_game),
+				error: None,
 			}
 		}
-		Err(e) => AccountActionResult { ok: false, account: None, needs_two_factor: None, owns_game: None, error: Some(e) },
+		Err(e) => AccountActionResult {
+			ok: false,
+			account: None,
+			needs_two_factor: None,
+			owns_game: None,
+			error: Some(e),
+		},
 	}
 }
 
@@ -562,10 +676,10 @@ pub async fn remove_account(state: &AppState, account_id: &str) -> Result<Accoun
 		(store.accounts.remove(pos), store)
 	};
 
-	if removed.provider == AccountProvider::Ely {
-		if let Some(secret) = read_secret::<ElyAccount>(&removed.id) {
-			logout_ely_account(&state.http, &secret).await;
-		}
+	if removed.provider == AccountProvider::Ely
+		&& let Some(secret) = read_secret::<ElyAccount>(&removed.id)
+	{
+		logout_ely_account(&state.http, &secret).await;
 	}
 	delete_secret(&removed.id);
 	invalidate_skin_cache_for_user(&removed.username);
@@ -617,9 +731,11 @@ pub async fn resolve_active_launch_auth(
 			let secret: ElyAccount = read_secret(&acc.id).ok_or_else(|| {
 				format!("Токен аккаунта Ely.by «{}» не найден. Войдите заново.", acc.username)
 			})?;
-			let valid = validate_or_refresh_ely_account(&state.http, secret).await.ok_or_else(|| {
-				format!("Сессия Ely.by «{}» истекла. Войдите заново.", acc.username)
-			})?;
+			let valid = validate_or_refresh_ely_account(&state.http, secret)
+				.await
+				.ok_or_else(|| {
+					format!("Сессия Ely.by «{}» истекла. Войдите заново.", acc.username)
+				})?;
 			let _g = lock(state);
 			let _ = save_secret(&acc.id, &valid);
 			if let Some(pos) = store.accounts.iter().position(|a| a.id == acc.id) {
@@ -632,11 +748,16 @@ pub async fn resolve_active_launch_auth(
 		}
 		AccountProvider::Msa => {
 			let secret: MsaAccount = read_secret(&acc.id).ok_or_else(|| {
-				format!("Токен аккаунта Microsoft «{}» не найден. Войдите заново.", acc.username)
+				format!(
+					"Токен аккаунта Microsoft «{}» не найден. Войдите заново.",
+					acc.username
+				)
 			})?;
-			let valid = validate_or_refresh_msa_account(&state.http, secret).await.ok_or_else(|| {
-				format!("Сессия Microsoft «{}» истекла. Войдите заново.", acc.username)
-			})?;
+			let valid = validate_or_refresh_msa_account(&state.http, secret)
+				.await
+				.ok_or_else(|| {
+					format!("Сессия Microsoft «{}» истекла. Войдите заново.", acc.username)
+				})?;
 			let _g = lock(state);
 			let _ = save_secret(&acc.id, &valid);
 			if let Some(pos) = store.accounts.iter().position(|a| a.id == acc.id) {
@@ -648,6 +769,27 @@ pub async fn resolve_active_launch_auth(
 			let _ = write_store(state, &store);
 			Ok(ResolvedLaunchAuth::Msa(valid))
 		}
+	}
+}
+
+fn ely_capes_list(
+	provider: AccountProvider,
+	cape_data_url: Option<&String>,
+) -> Vec<AccountCapeItem> {
+	match cape_data_url {
+		Some(data) => vec![AccountCapeItem {
+			id: format!("{}-cape", provider.as_str()),
+			alias: if provider == AccountProvider::Ely {
+				"Ely.by".into()
+			} else {
+				"Cape".into()
+			},
+			url: String::new(),
+			data_url: Some(data.clone()),
+			active: true,
+			provider,
+		}],
+		None => Vec::new(),
 	}
 }
 
@@ -698,7 +840,10 @@ pub async fn get_account_skin(
 			return Ok(cached);
 		}
 
-		let info = get_ely_skin_info_with_dir(&state.http, nick, model_norm,Some(&state.minecraft_dir())).await;
+		let info =
+			get_ely_skin_info_with_dir(&state.http, nick, model_norm, Some(&state.minecraft_dir()))
+				.await;
+		let capes = ely_capes_list(provider, info.cape_data_url.as_ref());
 		let res = UnifiedSkinInfo {
 			provider,
 			username: info.username,
@@ -710,6 +855,8 @@ pub async fn get_account_skin(
 			has_skin: info.has_skin,
 			has_cape: info.has_cape,
 			can_upload,
+			skins_history: Vec::new(),
+			capes,
 		};
 		put_cached_skin(cache_key, res.clone());
 		return Ok(res);
@@ -723,7 +870,14 @@ pub async fn get_account_skin(
 			return Ok(cached);
 		}
 
-		let info = get_ely_skin_info_with_dir(&state.http, &nick, model_norm,Some(&state.minecraft_dir())).await;
+		let info = get_ely_skin_info_with_dir(
+			&state.http,
+			&nick,
+			model_norm,
+			Some(&state.minecraft_dir()),
+		)
+		.await;
+		let capes = ely_capes_list(AccountProvider::Offline, info.cape_data_url.as_ref());
 		let res = UnifiedSkinInfo {
 			provider: AccountProvider::Offline,
 			username: info.username,
@@ -735,6 +889,8 @@ pub async fn get_account_skin(
 			has_skin: info.has_skin,
 			has_cape: info.has_cape,
 			can_upload: false,
+			skins_history: Vec::new(),
+			capes,
 		};
 		put_cached_skin(cache_key, res.clone());
 		return Ok(res);
@@ -771,26 +927,96 @@ pub async fn get_account_skin(
 			} else {
 				"classic"
 			};
-			let skin_data_url = if let Some(ref u) = msa_info.skin_url {
+
+			let fetched_skin = if let Some(ref u) = msa_info.skin_url {
 				fetch_png_as_data_url(&state.http, u).await
 			} else {
-				default_skin_data_url_with_dir(&state.http, model, Some(&state.minecraft_dir())).await
+				None
 			};
+			let skin_data_url = match fetched_skin {
+				Some(d) => Some(d),
+				None => {
+					default_skin_data_url_with_dir(&state.http, model, Some(&state.minecraft_dir()))
+						.await
+				}
+			};
+			let cape_data_url = if let Some(ref u) = msa_info.cape_url {
+				fetch_png_as_data_url(&state.http, u).await
+			} else {
+				None
+			};
+
+			let skin_futs = msa_info.skins.iter().map(|s| {
+				let http = &state.http;
+				let active_url = msa_info.skin_url.as_deref();
+				let active_data = skin_data_url.as_ref();
+				async move {
+					let data_url = if active_url == Some(s.url.as_str()) && msa_info.has_skin {
+						active_data.cloned()
+					} else {
+						fetch_png_as_data_url(http, &s.url).await
+					};
+					AccountSkinHistoryItem {
+						id: s.id.clone(),
+						url: s.url.clone(),
+						data_url,
+						model: if s.variant.eq_ignore_ascii_case("slim") {
+							"slim".into()
+						} else {
+							"classic".into()
+						},
+						active: s.state.eq_ignore_ascii_case("ACTIVE"),
+					}
+				}
+			});
+
+			let cape_futs = msa_info.capes.iter().map(|c| {
+				let http = &state.http;
+				let active_url = msa_info.cape_url.as_deref();
+				let active_data = cape_data_url.as_ref();
+				async move {
+					let data_url = if active_url == Some(c.url.as_str()) {
+						active_data.cloned()
+					} else {
+						fetch_png_as_data_url(http, &c.url).await
+					};
+					AccountCapeItem {
+						id: c.id.clone(),
+						alias: c.alias.clone(),
+						url: c.url.clone(),
+						data_url,
+						active: c.state.eq_ignore_ascii_case("ACTIVE"),
+						provider: AccountProvider::Msa,
+					}
+				}
+			});
+
+			let (skins_history, capes) = tokio::join!(join_all(skin_futs), join_all(cape_futs));
+
 			UnifiedSkinInfo {
 				provider: AccountProvider::Msa,
 				username: msa_info.username,
 				skin_data_url,
 				skin_url: msa_info.skin_url,
-				cape_data_url: None,
+				cape_data_url,
 				cape_url: msa_info.cape_url.clone(),
 				model: model.into(),
 				has_skin: msa_info.has_skin,
 				has_cape: msa_info.cape_url.is_some(),
 				can_upload: true,
+				skins_history,
+				capes,
 			}
 		}
 		AccountProvider::Ely | AccountProvider::Offline => {
-			let info = get_ely_skin_info_with_dir(&state.http, &acc.username, model_norm,Some(&state.minecraft_dir())).await;
+			let info = get_ely_skin_info_with_dir(
+				&state.http,
+				&acc.username,
+				model_norm,
+				Some(&state.minecraft_dir()),
+			)
+			.await;
+			let capes = ely_capes_list(acc.provider, info.cape_data_url.as_ref());
 			UnifiedSkinInfo {
 				provider: acc.provider,
 				username: info.username,
@@ -802,6 +1028,8 @@ pub async fn get_account_skin(
 				has_skin: info.has_skin,
 				has_cape: info.has_cape,
 				can_upload: acc.provider == AccountProvider::Ely,
+				skins_history: Vec::new(),
+				capes,
 			}
 		}
 	};
@@ -810,12 +1038,22 @@ pub async fn get_account_skin(
 	Ok(res)
 }
 
-fn resolve_target_account(state: &AppState, account_id: Option<&str>) -> Result<StoredAccount, String> {
+fn resolve_target_account(
+	state: &AppState,
+	account_id: Option<&str>,
+) -> Result<StoredAccount, String> {
 	let _g = lock(state);
 	let store = load_and_migrate_store(state);
 	let id = account_id.or(store.active_id.as_deref());
-	let Some(target_id) = id else { return Err("Нет активного аккаунта.".into()) };
-	store.accounts.iter().find(|a| a.id == target_id).cloned().ok_or_else(|| "Аккаунт не найден.".into())
+	let Some(target_id) = id else {
+		return Err("Нет активного аккаунта.".into());
+	};
+	store
+		.accounts
+		.iter()
+		.find(|a| a.id == target_id)
+		.cloned()
+		.ok_or_else(|| "Аккаунт не найден.".into())
 }
 
 fn decode_skin_data_url(raw: &str) -> Result<Vec<u8>, String> {
@@ -834,6 +1072,80 @@ fn decode_skin_data_url(raw: &str) -> Result<Vec<u8>, String> {
 		return Err("Скин должен быть корректным PNG-изображением.".into());
 	}
 	Ok(bytes)
+}
+
+pub async fn equip_account_history_skin(
+	state: &AppState,
+	account_id: Option<&str>,
+	skin_url: &str,
+	model: &str,
+) -> Result<UnifiedSkinActionResult, String> {
+	let target = resolve_target_account(state, account_id)?;
+	if target.provider != AccountProvider::Msa {
+		return Err("История скинов поддерживается только для аккаунтов Microsoft.".into());
+	}
+	let secret: MsaAccount =
+		read_secret(&target.id).ok_or_else(|| "Сессия Microsoft не найдена.".to_string())?;
+	let valid = validate_or_refresh_msa_account(&state.http, secret)
+		.await
+		.ok_or_else(|| "Сессия Microsoft истекла. Войдите заново.".to_string())?;
+	let _ = save_secret(&target.id, &valid);
+
+	set_msa_skin_by_url_for_token(&state.http, &valid.access_token, skin_url, model).await?;
+	invalidate_skin_cache_for_user(&target.username);
+	Ok(UnifiedSkinActionResult {
+		ok: true,
+		open_web_required: None,
+		message: "Скин из истории аккаунта успешно применён.".into(),
+	})
+}
+
+pub async fn set_account_cape(
+	state: &AppState,
+	account_id: Option<&str>,
+	cape_id: Option<&str>,
+) -> Result<UnifiedSkinActionResult, String> {
+	let target = resolve_target_account(state, account_id)?;
+	match target.provider {
+		AccountProvider::Msa => {
+			let secret: MsaAccount = read_secret(&target.id)
+				.ok_or_else(|| "Сессия Microsoft не найдена.".to_string())?;
+			let valid = validate_or_refresh_msa_account(&state.http, secret)
+				.await
+				.ok_or_else(|| "Сессия Microsoft истекла. Войдите заново.".to_string())?;
+			let _ = save_secret(&target.id, &valid);
+
+			match cape_id.map(str::trim).filter(|s| !s.is_empty()) {
+				Some(cid) => {
+					set_msa_active_cape_for_token(&state.http, &valid.access_token, cid).await?;
+					invalidate_skin_cache_for_user(&target.username);
+					Ok(UnifiedSkinActionResult {
+						ok: true,
+						open_web_required: None,
+						message: "Плащ экипирован.".into(),
+					})
+				}
+				None => {
+					hide_msa_cape_for_token(&state.http, &valid.access_token).await?;
+					invalidate_skin_cache_for_user(&target.username);
+					Ok(UnifiedSkinActionResult {
+						ok: true,
+						open_web_required: None,
+						message: "Плащ снят.".into(),
+					})
+				}
+			}
+		}
+		AccountProvider::Ely => Ok(UnifiedSkinActionResult {
+			ok: false,
+			open_web_required: Some(true),
+			message: "Ely.by не позволяет менять плащ через API лаунчера — откройте кабинет Ely.by."
+				.into(),
+		}),
+		AccountProvider::Offline => {
+			Err("Для оффлайн-аккаунта управление плащами недоступно.".into())
+		}
+	}
 }
 
 pub async fn upload_account_skin_from_source(
@@ -862,8 +1174,13 @@ pub async fn upload_account_skin_from_source(
 				.await
 				.ok_or_else(|| "Сессия Microsoft истекла. Войдите заново.".to_string())?;
 			let _ = save_secret(&target.id, &valid);
-			let variant = if model.eq_ignore_ascii_case("slim") { "SLIM" } else { "CLASSIC" };
-			upload_msa_skin_bytes_for_token(&state.http, &valid.access_token, png_bytes, variant).await?;
+			let variant = if model.eq_ignore_ascii_case("slim") {
+				"SLIM"
+			} else {
+				"CLASSIC"
+			};
+			upload_msa_skin_bytes_for_token(&state.http, &valid.access_token, png_bytes, variant)
+				.await?;
 			invalidate_skin_cache_for_user(&target.username);
 			Ok(UnifiedSkinActionResult {
 				ok: true,
@@ -895,6 +1212,7 @@ pub async fn upload_account_skin_from_source(
 	}
 }
 
+#[allow(dead_code)]
 pub async fn upload_account_skin(
 	state: &AppState,
 	account_id: Option<&str>,
@@ -944,7 +1262,7 @@ struct CachedSkin {
 static SKIN_CACHE: LazyLock<Mutex<HashMap<String, CachedSkin>>> =
 	LazyLock::new(|| Mutex::new(HashMap::new()));
 
-const SKIN_CACHE_TTL: Duration = Duration::from_secs(300); // 5 минут
+const SKIN_CACHE_TTL: Duration = Duration::from_secs(300);
 const MAX_SKIN_CACHE: usize = 64;
 
 fn get_cached_skin(key: &str) -> Option<UnifiedSkinInfo> {
@@ -986,6 +1304,7 @@ pub fn invalidate_skin_cache_for_user(username: &str) {
 	}
 }
 
+#[allow(dead_code)]
 pub fn clear_skin_cache() {
 	if let Ok(mut cache) = SKIN_CACHE.lock() {
 		cache.clear();
