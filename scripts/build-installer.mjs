@@ -18,7 +18,7 @@ if (fs.existsSync(versionTsPath)) {
   if (cMatch) appChannel = cMatch[1];
 } else {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-  appVersion = pkg.version || "0.6.0";
+  appVersion = pkg.version || "0.6.1";
 }
 
 const versionFull = appChannel ? `${appVersion} ${appChannel}` : appVersion;
