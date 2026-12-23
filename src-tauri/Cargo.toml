@@ -1,0 +1,48 @@
+[package]
+name = "fractal-launcher"
+version = "0.6.0"
+description = "Fractal Launcher"
+authors = ["Fractal Interactive"]
+edition = "2024"
+
+[lib]
+name = "fractal_launcher_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "process"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+reqwest = { version = "0.13", features = ["json", "stream", "multipart"] }
+sha1 = { version = "0.10", features = ["oid"] }
+futures-util = "0.3"
+sha2 = "0.10"
+md-5 = "0.10"
+hex = "0.4"
+url = "2"
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+dirs = "6"
+chrono = { version = "0.4", features = ["clock"] }
+mime_guess = "2"
+percent-encoding = "2"
+uuid = { version = "1", features = ["v4"] }
+regex = "1"
+flate2 = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+axum = "0.8"
+rsa = "0.9"
+rand = "0.8"
+base64 = "0.22"
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+urlencoding = "2"
+
+[profile.dev.package.num-bigint-dig]
+opt-level = 3

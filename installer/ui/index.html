@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1.0" />
+<title>Fractal Launcher</title>
+<style>
+  :root{
+    --blue:#2e7cf6;--blue-soft:#6ea3ff;--red:#ff2e4e;--red-deep:#c11438;
+    --bg:#080a13;--field:#0c101d;--ink:#f1f3fb;--mut:#7c829b;--ok:#3fd695;
+    --card:#0e1322;--border:#ffffff10;--border-hover:#ffffff1c;
+  }
+  *{box-sizing:border-box;user-select:none}
+  html,body{
+    margin:0;width:100%;height:100%;overflow:hidden;
+    background:var(--bg);color:var(--ink);font-family:'Segoe UI',system-ui,sans-serif
+  }
+  .frame{
+    width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;
+    border:1px solid #262d48;border-radius:16px;
+    background:
+      radial-gradient(ellipse 80% 50% at 95% -10%,#1a2450 0%,transparent 55%),
+      radial-gradient(ellipse 60% 40% at 5% 110%,#1a0a20 0%,transparent 50%),
+      var(--bg)
+  }
+  .titlebar{
+    height:44px;flex:none;display:flex;align-items:center;justify-content:space-between;
+    padding:0 12px 0 18px
+  }
+  .title-left{display:flex;align-items:center;gap:9px;font-size:12px;font-weight:600;color:#d6dcf0}
+  .ver{font-size:11px;color:#626882;font-weight:500;letter-spacing:.02em}
+  .title-right{display:flex;align-items:center;gap:8px}
+  .dots{display:flex;align-items:center;gap:5px;margin-right:6px}
+  .dots i{width:5px;height:5px;border-radius:50%;background:#262c42;transition:.2s}
+  .dots i.active{background:var(--red);width:14px;border-radius:99px}
+  .dots i.done{background:#4b567a}
+  .dots.hidden{display:none}
+  .win-btn{
+    width:28px;height:28px;border:0;border-radius:8px;background:transparent;
+    color:#7c829b;display:grid;place-items:center;cursor:pointer;font-size:13px;transition:.14s
+  }
+  .win-btn:hover{background:#ffffff0f;color:#fff}
+  .win-btn.close:hover{background:#ff2e4e2a;color:#ff8a9b}
+  .win-btn:disabled{opacity:.35;pointer-events:none}
+  .body{flex:1;display:flex;flex-direction:column;min-height:0;padding:6px 28px 22px}
+  .screen{display:none;flex-direction:column;flex:1;min-height:0;animation:fadeIn .18s ease-out}
+  .screen.active{display:flex}
+  @keyframes fadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+  h2{margin:0 0 4px;font-size:19px;font-weight:700;letter-spacing:-.3px}
+  .sub{margin:0 0 16px;font-size:12px;color:var(--mut);line-height:1.4}
+  .eula-box{
+    flex:1;min-height:0;overflow-y:auto;padding:14px 16px;margin-bottom:14px;
+    border:1px solid var(--border);border-radius:12px;background:var(--field);
+    font-size:11.5px;line-height:1.65;color:#aeb5cc;user-select:text
+  }
+  .eula-box h3{margin:12px 0 4px;font-size:12px;color:#edf0fa;font-weight:600}
+  .eula-box h3:first-child{margin-top:0}
+  .eula-box p{margin:0 0 8px}
+  .eula-box::-webkit-scrollbar{width:5px}
+  .eula-box::-webkit-scrollbar-track{background:transparent}
+  .eula-box::-webkit-scrollbar-thumb{background:#ffffff1c;border-radius:99px}
+  .action-list{display:grid;gap:10px;margin-top:4px}
+  .action-row{
+    display:flex;align-items:center;justify-content:space-between;gap:14px;
+    padding:16px 18px;text-align:left;cursor:pointer;
+    border:1px solid var(--border);border-radius:12px;background:#ffffff04;color:var(--ink);transition:.15s
+  }
+  .action-row:hover{background:#ffffff0a;border-color:#2e7cf666;transform:translateY(-1px)}
+  .action-row.danger:hover{background:#ff2e4e0c;border-color:#ff2e4e55}
+  .action-row b{display:block;font-size:13.5px;font-weight:600;margin-bottom:3px}
+  .action-row span{display:block;font-size:11.5px;color:var(--mut)}
+  .action-row i{font-style:normal;color:#626882;font-size:16px;transition:.15s}
+  .action-row:hover i{color:#fff;transform:translateX(3px)}
+  .path-row{display:flex;gap:8px;margin-bottom:8px}
+  .path-input{
+    flex:1;min-width:0;height:40px;padding:0 14px;border:1px solid #ffffff14;border-radius:10px;
+    background:var(--field);color:#f1f3fb;font:12px Consolas,'Cascadia Mono',monospace;outline:0;transition:.15s
+  }
+  .path-input:focus{border-color:#2e7cf677;box-shadow:0 0 0 3px #2e7cf618}
+  .space-line{font-size:11px;color:#6f758e;margin-bottom:18px}
+  .checks{display:grid;gap:10px}
+  .check{
+    display:flex;align-items:flex-start;gap:11px;font-size:12px;color:#cdd2e6;cursor:pointer;
+    padding:2px 0;line-height:1.4
+  }
+  .check input{
+    width:16px;height:16px;accent-color:var(--red);cursor:pointer;margin:1px 0 0;flex:none
+  }
+  .check span{flex:1}
+  .uninst-wrap{
+    flex:1;display:flex;flex-direction:column;justify-content:center;gap:18px;min-height:0
+  }
+  .uninst-hero{display:flex;align-items:flex-start;gap:16px}
+  .uninst-icon{
+    width:52px;height:52px;border-radius:14px;flex:none;
+    display:grid;place-items:center;
+    background:linear-gradient(145deg,#ff2e4e22,#ff2e4e08);
+    border:1px solid #ff2e4e30;
+  }
+  .uninst-icon svg{width:26px;height:26px}
+  .uninst-text h2{margin-bottom:6px}
+  .uninst-text .sub{margin:0;max-width:340px}
+  .path-card{
+    display:flex;align-items:center;gap:12px;
+    padding:12px 14px;border-radius:11px;
+    background:var(--field);border:1px solid var(--border)
+  }
+  .path-card .path-icon{
+    width:32px;height:32px;border-radius:8px;flex:none;
+    display:grid;place-items:center;background:#ffffff08;color:#7c829b
+  }
+  .path-card .path-info{min-width:0;flex:1}
+  .path-card .path-label{font-size:10px;color:var(--mut);margin-bottom:2px;text-transform:uppercase;letter-spacing:.04em}
+  .path-card .path-value{
+    font-size:12px;color:#d6dcf0;font-family:Consolas,'Cascadia Mono',monospace;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis
+  }
+  .wipe-card{
+    display:flex;align-items:flex-start;gap:12px;
+    padding:14px 16px;border-radius:11px;cursor:pointer;
+    background:#ffffff04;border:1px solid var(--border);transition:.15s
+  }
+  .wipe-card:hover{background:#ffffff08;border-color:var(--border-hover)}
+  .wipe-card:has(input:checked){background:#ff2e4e0a;border-color:#ff2e4e40}
+  .wipe-card input{margin-top:2px}
+  .wipe-card .wipe-body{flex:1;min-width:0}
+  .wipe-card .wipe-title{font-size:12.5px;font-weight:600;color:#e8ecf8;margin-bottom:3px}
+  .wipe-card .wipe-desc{font-size:11px;color:var(--mut);line-height:1.45}
+  .wipe-card .wipe-path{
+    display:block;margin-top:5px;font-size:10.5px;color:#626882;
+    font-family:Consolas,'Cascadia Mono',monospace;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis
+  }
+  .center-screen{align-items:center;justify-content:center;text-align:center;gap:14px}
+  .center-screen .sub{margin:0;white-space:normal;max-width:380px}
+  .prog-wrap{width:100%;max-width:340px;display:grid;gap:10px;margin-top:4px}
+  .prog-pct{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;color:#fff;letter-spacing:-.5px}
+  .track{height:5px;border-radius:99px;background:#ffffff12;overflow:hidden}
+  .fill{
+    height:100%;width:0%;border-radius:99px;
+    background:linear-gradient(90deg,var(--blue),#8438e0,var(--red));
+    transition:width .18s ease
+  }
+  .prog-msg{font-size:11px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .done-mark{
+    width:52px;height:52px;border-radius:50%;display:grid;place-items:center;
+    font-size:22px;background:#3fd6951f;color:var(--ok)
+  }
+  .done-mark.err{background:#ff2e4e22;color:#ff7e92}
+  .footer{margin-top:auto;display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:16px}
+  .footer-right{display:flex;gap:8px;margin-left:auto}
+  .btn{
+    height:38px;padding:0 16px;border-radius:10px;border:1px solid #ffffff14;background:#ffffff06;
+    color:#dce0ef;font-size:12px;font-weight:600;cursor:pointer;transition:.14s
+  }
+  .btn:hover:not(:disabled){background:#ffffff12;border-color:#ffffff2a}
+  .btn.ghost{border-color:transparent;background:transparent;color:var(--mut);padding:0 12px}
+  .btn.ghost:hover:not(:disabled){color:#fff;background:#ffffff08}
+  .btn.primary{
+    border:0;background:linear-gradient(110deg,#ff4159,var(--red-deep));color:#fff;
+    padding:0 20px;box-shadow:0 6px 20px #ff2e4e28
+  }
+  .btn.primary:hover:not(:disabled){filter:brightness(1.08);box-shadow:0 8px 24px #ff2e4e35}
+  .btn:disabled{opacity:.4;cursor:not-allowed}
+</style>
+</head>
+<body>
+<div class="frame" id="frame">
+  <header class="titlebar" id="titlebar">
+    <div class="title-left">
+      <svg viewBox="0 0 120 120" width="18" height="18">
+        <defs>
+          <linearGradient id="tbB" x1="12%" y1="10%" x2="88%" y2="90%">
+            <stop offset="0%" stop-color="#0068ff"/><stop offset="100%" stop-color="#1f115c"/>
+          </linearGradient>
+          <linearGradient id="tbR" x1="84%" y1="16%" x2="16%" y2="86%">
+            <stop offset="0%" stop-color="#ff283c"/><stop offset="100%" stop-color="#430648"/>
+          </linearGradient>
+        </defs>
+        <polygon points="60,5 108,32 108,88 60,115 12,88 12,32" fill="url(#tbB)"/>
+        <polygon points="60,21 94,40 94,80 60,99 26,80 26,40" fill="url(#tbR)"/>
+        <polygon points="60,35 82,47 82,73 60,85 38,73 38,47" fill="#fff"/>
+      </svg>
+      <span>Fractal Launcher</span>
+      <span class="ver" id="verText">0.4.1</span>
+    </div>
+    <div class="title-right" onmousedown="event.stopPropagation()">
+      <div class="dots" id="dots">
+        <i class="active" id="d1"></i><i id="d2"></i><i id="d3"></i><i id="d4"></i>
+      </div>
+      <button class="win-btn" onclick="send({type:'minimize'})" title="{{common.minimize}}">—</button>
+      <button class="win-btn close" id="closeTopBtn" onclick="send({type:'close'})" title="{{common.closeWin}}">✕</button>
+    </div>
+  </header>
+
+  <div class="body">
+    <!-- 1. Пользовательское соглашение -->
+    <section class="screen active" id="scrEula">
+      <h2>{{eula.title}}</h2>
+      <p class="sub">{{eula.sub}}</p>
+
+      <div class="eula-box">
+        <h3>{{eula.h1}}</h3>
+        <p>{{eula.p1}}</p>
+        <h3>{{eula.h2}}</h3>
+        <p>{{eula.p2}}</p>
+        <h3>{{eula.h3}}</h3>
+        <p>{{eula.p3}}</p>
+        <h3>{{eula.h4}}</h3>
+        <p>{{eula.p4}}</p>
+      </div>
+
+      <label class="check">
+        <input type="checkbox" id="chkEula" />
+        <span>{{eula.accept}}</span>
+      </label>
+
+      <div class="footer">
+        <div class="footer-right">
+          <button class="btn ghost" onclick="send({type:'close'})">{{eula.decline}}</button>
+          <button class="btn primary" id="eulaNextBtn" disabled onclick="goActionScreen()">{{eula.next}}</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Выбор действия -->
+    <section class="screen" id="scrAction">
+      <h2>{{action.title}}</h2>
+      <p class="sub" id="actionSub">{{action.subFresh}}</p>
+
+      <div class="action-list">
+        <button class="action-row" id="btnChooseInstall" onclick="chooseInstall()">
+          <div>
+            <b>{{action.install}}</b>
+            <span>{{action.installDesc}}</span>
+          </div>
+          <i>→</i>
+        </button>
+
+        <button class="action-row" id="btnChooseUpdate" style="display:none" onclick="chooseUpdate()">
+          <div>
+            <b>{{action.update}}</b>
+            <span id="updateDesc">{{action.updateDesc}}</span>
+          </div>
+          <i>→</i>
+        </button>
+
+        <button class="action-row" id="btnChooseRepair" style="display:none" onclick="chooseRepair()">
+          <div>
+            <b>{{action.repair}}</b>
+            <span>{{action.repairDesc}}</span>
+          </div>
+          <i>→</i>
+        </button>
+
+        <button class="action-row danger" id="btnChooseUninstall" style="display:none" onclick="chooseUninstall()">
+          <div>
+            <b>{{action.uninstall}}</b>
+            <span>{{action.uninstallDesc}}</span>
+          </div>
+          <i>→</i>
+        </button>
+      </div>
+
+      <div class="footer">
+        <button class="btn ghost" onclick="goEula()">{{common.back}}</button>
+      </div>
+    </section>
+
+    <!-- 3. Выбор пути -->
+    <section class="screen" id="scrInstall">
+      <h2 id="pathTitle">{{path.title}}</h2>
+      <p class="sub" id="pathSub">{{path.sub}}</p>
+
+      <div class="path-row">
+        <input class="path-input" id="dirInput" />
+        <button class="btn" onclick="send({type:'browse', current: dirInput.value})">{{path.browse}}</button>
+      </div>
+      <div class="space-line" id="spaceLine">—</div>
+
+      <div class="checks">
+        <label class="check"><input type="checkbox" id="chkDesktop" checked /> {{path.desktop}}</label>
+        <label class="check"><input type="checkbox" id="chkStartMenu" checked /> {{path.start}}</label>
+        <label class="check"><input type="checkbox" id="chkLaunch" checked /> {{path.launch}}</label>
+      </div>
+
+      <div class="footer">
+        <button class="btn ghost" onclick="goActionScreen()">{{common.back}}</button>
+        <div class="footer-right">
+          <button class="btn primary" id="installSubmitBtn" onclick="startInstall()">{{path.submitInstall}}</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Удаление -->
+    <section class="screen" id="scrUninstall">
+      <div class="uninst-wrap">
+        <div class="uninst-hero">
+          <div class="uninst-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#ff5a6e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 6h18"/>
+              <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+              <path d="M10 11v6M14 11v6"/>
+            </svg>
+          </div>
+          <div class="uninst-text">
+            <h2>{{uninst.title}}</h2>
+            <p class="sub">{{uninst.sub}}</p>
+          </div>
+        </div>
+
+        <div class="path-card">
+          <div class="path-icon">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+            </svg>
+          </div>
+          <div class="path-info">
+            <div class="path-label">{{uninst.folder}}</div>
+            <div class="path-value" id="uninstSub">—</div>
+          </div>
+        </div>
+
+        <label class="wipe-card" for="chkWipeData">
+          <input type="checkbox" id="chkWipeData" />
+          <div class="wipe-body">
+            <div class="wipe-title">{{uninst.wipeTitle}}</div>
+            <div class="wipe-desc">{{uninst.wipeDesc}}</div>
+            <span class="wipe-path" id="dataDirText">AppData</span>
+          </div>
+        </label>
+      </div>
+
+      <div class="footer">
+        <button class="btn ghost" id="uninstBackBtn" onclick="goActionScreen()">{{common.back}}</button>
+        <div class="footer-right">
+          <button class="btn primary" onclick="startUninstall()">{{uninst.submit}}</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Прогресс -->
+    <section class="screen center-screen" id="scrProgress">
+      <svg viewBox="0 0 120 120" width="48" height="48">
+        <polygon points="60,5 108,32 108,88 60,115 12,88 12,32" fill="url(#tbB)"/>
+        <polygon points="60,21 94,40 94,80 60,99 26,80 26,40" fill="url(#tbR)"/>
+        <polygon points="60,35 82,47 82,73 60,85 38,73 38,47" fill="#fff"/>
+      </svg>
+      <div class="prog-wrap">
+        <div class="prog-pct" id="progPct">0%</div>
+        <div class="track"><div class="fill" id="progFill"></div></div>
+        <div class="prog-msg" id="progMsg">{{prog.prepare}}</div>
+      </div>
+    </section>
+
+    <!-- 5. Результат -->
+    <section class="screen center-screen" id="scrDone">
+      <div class="done-mark" id="doneMark">✓</div>
+      <h2 id="doneTitle">{{done.title}}</h2>
+      <p class="sub" id="doneSub">{{done.subInstall}}</p>
+      <div style="display:flex;gap:8px;margin-top:6px">
+        <button class="btn" onclick="send({type:'close'})">{{common.close}}</button>
+        <button class="btn primary" id="launchBtn" onclick="send({type:'launch', installDir: installedPath})">{{common.launch}}</button>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script>
+  const send = (obj) => window.chrome?.webview?.postMessage(obj);
+  const $ = (id) => document.getElementById(id);
+  const I18N = JSON.parse('{{i18n.json}}');
+  const T = (k) => I18N[k] || k;
+  const fmt = (k, v) => T(k).replace(/\{(\w+)\}/g, (m, x) => (v && x in v ? v[x] : m));
+  const dirInput = $("dirInput");
+
+  let appMode = "install";
+  let isInstalled = false;
+  let repairMode = false;
+  let updateMode = false;
+  let installedPath = "";
+  let defaultExistingDir = "";
+  let installedVersion = null;
+  let setupVersion = "";
+  let autoUpdateMode = false;
+
+  $("titlebar").addEventListener("mousedown", (e) => {
+    if (e.button === 0) send({ type: "drag" });
+  });
+
+  $("chkEula").addEventListener("change", (e) => {
+    $("eulaNextBtn").disabled = !e.target.checked;
+  });
+
+  dirInput.addEventListener("change", () => {
+    send({ type: "checkDir", installDir: dirInput.value });
+  });
+
+  function showScreen(id, stepNum) {
+    document.querySelectorAll(".screen").forEach(el => el.classList.remove("active"));
+    $(id).classList.add("active");
+
+    if (appMode === "uninstall" || autoUpdateMode) {
+      $("dots").classList.add("hidden");
+      return;
+    }
+    $("dots").classList.remove("hidden");
+    [1, 2, 3, 4].forEach(n => {
+      const dot = $("d" + n);
+      dot.className = n < stepNum ? "done" : n === stepNum ? "active" : "";
+    });
+  }
+
+  function updateDisk(req, free) {
+    const parts = [];
+    if (req) parts.push(fmt("path.space", { n: req }));
+    if (free) parts.push(fmt("path.free", { n: (free / 1024).toFixed(1) }));
+    $("spaceLine").textContent = parts.join(" · ") || "—";
+  }
+
+  function goEula() {
+    showScreen("scrEula", 1);
+  }
+
+  function goActionScreen() {
+    $("btnChooseInstall").style.display = isInstalled ? "none" : "flex";
+    $("btnChooseUpdate").style.display = isInstalled ? "flex" : "none";
+    $("btnChooseRepair").style.display = isInstalled ? "flex" : "none";
+    $("btnChooseUninstall").style.display = isInstalled ? "flex" : "none";
+    if (isInstalled) {
+      const from = installedVersion || "?";
+      const to = setupVersion || "?";
+      $("actionSub").textContent = fmt("action.subInstalled", { from, dir: defaultExistingDir });
+      $("updateDesc").textContent =
+        from !== to
+          ? fmt("action.updateFrom", { from, to })
+          : fmt("action.reinstall", { to });
+    } else {
+      $("actionSub").textContent = T("action.notInstalled");
+    }
+    showScreen("scrAction", 2);
+  }
+
+  function chooseInstall() {
+    repairMode = false;
+    updateMode = false;
+    $("pathTitle").textContent = T("path.title");
+    $("pathSub").textContent = T("path.sub");
+    $("installSubmitBtn").textContent = T("path.submitInstall");
+    showScreen("scrInstall", 3);
+  }
+
+  function chooseUpdate() {
+    repairMode = false;
+    updateMode = true;
+    if (defaultExistingDir) dirInput.value = defaultExistingDir;
+    const from = installedVersion || "?";
+    const to = setupVersion || "?";
+    $("pathTitle").textContent = T("path.titleUpdate");
+    $("pathSub").textContent =
+      from !== to
+        ? fmt("path.subUpdate", { from, to })
+        : fmt("path.subReinstall", { to });
+    $("installSubmitBtn").textContent = T("path.submitUpdate");
+    send({ type: "checkDir", installDir: dirInput.value });
+    showScreen("scrInstall", 3);
+  }
+
+  function chooseRepair() {
+    repairMode = true;
+    updateMode = false;
+    if (defaultExistingDir) dirInput.value = defaultExistingDir;
+    $("pathTitle").textContent = T("path.titleRepair");
+    $("pathSub").textContent = T("path.subRepair");
+    $("installSubmitBtn").textContent = T("path.submitRepair");
+    send({ type: "checkDir", installDir: dirInput.value });
+    showScreen("scrInstall", 3);
+  }
+
+  function chooseUninstall() {
+    $("uninstBackBtn").style.display = "inline-block";
+    showScreen("scrUninstall", 3);
+  }
+
+  function startInstall() {
+    installedPath = dirInput.value.trim();
+    $("progPct").textContent = "0%";
+    $("progFill").style.width = "0%";
+    $("progMsg").textContent = T("prog.prepare");
+    $("closeTopBtn").disabled = true;
+    showScreen("scrProgress", 4);
+    send({
+      type: "startInstall",
+      installDir: installedPath,
+      desktopShortcut: $("chkDesktop").checked,
+      startMenuShortcut: $("chkStartMenu").checked,
+      isRepair: repairMode,
+      isUpdate: updateMode
+    });
+  }
+
+  function startUninstall() {
+    $("progPct").textContent = "0%";
+    $("progFill").style.width = "0%";
+    $("progMsg").textContent = T("prog.remove");
+    $("closeTopBtn").disabled = true;
+    showScreen("scrProgress", 4);
+    send({
+      type: "startUninstall",
+      removeUserData: $("chkWipeData").checked
+    });
+  }
+
+  window.chrome?.webview?.addEventListener("message", (ev) => {
+    const m = ev.data;
+    if (!m) return;
+
+    if (m.type === "init") {
+      appMode = m.mode;
+      isInstalled = Boolean(m.isInstalled);
+      setupVersion = m.version || "";
+      installedVersion = m.installedVersion || null;
+      $("verText").textContent = m.version;
+      dirInput.value = m.installDir || "";
+      defaultExistingDir = m.installDir || "";
+      installedPath = m.installDir || "";
+      $("uninstSub").textContent = m.installDir || "—";
+      $("dataDirText").textContent = m.dataDir || "AppData";
+      updateDisk(m.requiredMb, m.freeMb);
+
+      if (m.autoUpdate) {
+        autoUpdateMode = true;
+        updateMode = true;
+        repairMode = false;
+        $("chkDesktop").checked = m.desktopShortcut !== false;
+        $("chkStartMenu").checked = m.startMenuShortcut !== false;
+        $("chkLaunch").checked = true;
+        startInstall();
+        return;
+      }
+
+      if (appMode === "uninstall") {
+        $("uninstBackBtn").style.display = "none";
+        showScreen("scrUninstall", 3);
+      } else {
+        goEula();
+      }
+    }
+
+    if (m.type === "dirPicked") {
+      dirInput.value = m.installDir;
+      installedPath = m.installDir;
+      updateDisk(m.requiredMb, m.freeMb);
+    }
+
+    if (m.type === "diskInfo") {
+      updateDisk(m.requiredMb, m.freeMb);
+    }
+
+    if (m.type === "progress") {
+      $("progPct").textContent = `${m.percent}%`;
+      $("progFill").style.width = `${m.percent}%`;
+      $("progMsg").textContent = m.message || "";
+    }
+
+    if (m.type === "done") {
+      $("closeTopBtn").disabled = false;
+      installedPath = m.installDir || installedPath;
+      if (m.action !== "uninstall" && ($("chkLaunch").checked || autoUpdateMode)) {
+        send({ type: "launch", installDir: installedPath });
+        return;
+      }
+      $("doneMark").className = "done-mark";
+      $("doneMark").textContent = "✓";
+      $("doneTitle").textContent = m.action === "uninstall"
+        ? T("done.uninstall")
+        : m.action === "update"
+        ? T("done.update")
+        : m.action === "repair"
+        ? T("done.repair")
+        : T("done.install");
+      $("doneSub").textContent = m.message || "";
+      $("launchBtn").style.display = m.action === "uninstall" ? "none" : "inline-block";
+      showScreen("scrDone", 4);
+    }
+
+    if (m.type === "error") {
+      $("closeTopBtn").disabled = false;
+      $("doneMark").className = "done-mark err";
+      $("doneMark").textContent = "!";
+      $("doneTitle").textContent = T("err.title");
+      $("doneSub").textContent = m.message || T("err.fallback");
+      $("launchBtn").style.display = "none";
+      showScreen("scrDone", 4);
+    }
+  });
+</script>
+</body>
+</html>

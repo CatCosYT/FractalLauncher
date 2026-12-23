@@ -1,0 +1,216 @@
+.eula-gate{
+	--eu-a:#2e7cf6; --eu-b:#ff2e4e; --eu-v:#7a3cf0; --eu-ok:#3fd695; --eu-warn:#e6c07a;
+	position:fixed; inset:0; z-index:9990;
+	display:grid; place-items:center; padding:26px;
+	overflow:clip; outline:none;
+	background:radial-gradient(70% 60% at 18% 0%,#141d47f2,transparent 62%),
+						 radial-gradient(60% 55% at 92% 100%,#2a0f3af2,transparent 60%),
+						 #05070f;
+	color:#eef1fb;
+	animation:eulaFade .26s ease-out;
+}
+@keyframes eulaFade{from{opacity:0}to{opacity:1}}
+.eula-bg{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.eula-aurora{position:absolute;border-radius:50%;filter:blur(70px);opacity:.5}
+.eula-aurora.a{width:52vw;height:52vw;left:-12vw;top:-18vw;background:radial-gradient(circle,#2e7cf655,transparent 68%);animation:eulaDrift 26s ease-in-out infinite alternate}
+.eula-aurora.b{width:46vw;height:46vw;right:-14vw;bottom:-16vw;background:radial-gradient(circle,#ff2e4e40,transparent 68%);animation:eulaDrift 32s ease-in-out infinite alternate-reverse}
+@keyframes eulaDrift{from{transform:translate3d(-2%,-1%,0) scale(1)}to{transform:translate3d(3%,3%,0) scale(1.08)}}
+.eula-grain{
+	position:absolute;inset:0;opacity:.05;
+	background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+.app-shell[data-anim="off"] .eula-aurora,
+.app-shell[data-anim="minimal"] .eula-aurora{animation:none}
+@media (prefers-reduced-motion:reduce){.eula-aurora{animation:none}}
+
+.eula-shell{
+	position:relative;z-index:1;
+	width:min(1120px,96vw); height:min(760px,92vh);
+	display:grid; grid-template-columns:minmax(0,380px) minmax(0,1fr); grid-template-rows:minmax(0,1fr);
+	border:1px solid #ffffff1c; border-radius:22px; overflow:clip;
+	background:#0a0e1c;
+	box-shadow:0 50px 140px -34px #000e, inset 0 1px 0 #ffffff0d;
+}
+
+
+.eula-side{
+	position:relative; min-height:0; overflow:clip;
+	padding:30px 28px;
+	display:flex; flex-direction:column; gap:16px;
+	background:linear-gradient(170deg,#101a3f,#0a0d1c 58%,#150b26);
+	border-right:1px solid #ffffff10;
+}
+.eula-brand{display:flex;align-items:center;gap:13px}
+.eula-mark{
+	width:56px;height:56px;flex:none;display:grid;place-items:center;border-radius:15px;
+	background:#0b1024;border:1px solid #ffffff16;
+	filter:drop-shadow(0 8px 22px #2e7cf655);
+}
+.eula-brand-text b{display:block;font:700 15px 'Space Grotesk',sans-serif;letter-spacing:1.6px}
+.eula-brand-text span{display:block;font-size:10.5px;letter-spacing:.18em;color:#7c84a5;margin-top:4px}
+.eula-eyebrow{
+	display:inline-flex;align-items:center;gap:8px;margin-top:6px;
+	font-size:10px;font-weight:800;letter-spacing:.18em;
+	color:#ffb0bc;
+}
+.eula-eyebrow i{width:7px;height:7px;border-radius:50%;background:var(--eu-b);box-shadow:0 0 12px var(--eu-b);animation:eulaPulse 2.4s ease-in-out infinite}
+@keyframes eulaPulse{0%,100%{opacity:.6;transform:scale(1)}50%{opacity:1;transform:scale(1.25)}}
+.eula-side h1{margin:0;font:700 40px/1.08 'Space Grotesk',sans-serif;letter-spacing:-1.2px}
+.eula-side h1 em{
+	font-style:normal;
+	background:linear-gradient(96deg,#6ea3ff,#ff4d67);
+	-webkit-background-clip:text;background-clip:text;color:transparent;
+}
+.eula-lead{margin:0;font-size:13.5px;line-height:1.7;color:#a8b0cd;max-width:330px}
+.eula-points{list-style:none;margin:4px 0 0;padding:0;display:grid;gap:9px}
+.eula-points li{display:flex;align-items:center;gap:10px;font-size:12.5px;color:#c3c9e0}
+.eula-points svg{flex:none;color:var(--eu-ok)}
+.eula-lang{margin-top:auto;display:grid;gap:8px;position:relative;z-index:1}
+.eula-lang>span{font-size:10px;font-weight:800;letter-spacing:.16em;text-transform:uppercase;color:#6f7799}
+.eula-lang-pills{display:inline-flex;gap:4px;padding:4px;border-radius:11px;background:#070a15;border:1px solid #ffffff14;width:fit-content}
+.eula-lang-pill{
+	border:0;background:transparent;color:#8b93b4;border-radius:8px;padding:6px 14px;cursor:pointer;
+	font:800 11.5px 'Space Grotesk',sans-serif;letter-spacing:.08em;
+}
+.eula-lang-pill:hover{color:#fff;background:#ffffff0a}
+.eula-lang-pill.active{background:linear-gradient(140deg,var(--eu-a),var(--eu-v));color:#fff}
+.eula-ring{position:absolute;right:-70px;bottom:-70px;width:280px;height:280px;opacity:.7;pointer-events:none;animation:eulaSpin 60s linear infinite}
+@keyframes eulaSpin{to{transform:rotate(360deg)}}
+.app-shell[data-anim="off"] .eula-ring{animation:none}
+@media (prefers-reduced-motion:reduce){.eula-ring{animation:none}.eula-eyebrow i{animation:none}}
+
+
+.eula-panel{
+	display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;min-height:0;min-width:0;
+	background:linear-gradient(180deg,#0d1224,#0a0e1c);
+}
+.eula-panel-head{
+	display:flex;align-items:center;justify-content:space-between;gap:12px;
+	padding:20px 26px 15px;border-bottom:1px solid #ffffff10;
+	background:linear-gradient(90deg,#2e7cf614,transparent 65%);
+}
+.eula-panel-title{display:flex;align-items:center;gap:10px;font-size:15px}
+.eula-panel-title svg{color:var(--eu-warn)}
+.eula-head-right{display:flex;align-items:center;gap:9px}
+.eula-read-badge{
+	display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:99px;
+	font-size:11.5px;font-weight:800;font-variant-numeric:tabular-nums;
+	background:#ffffff0d;border:1px solid #ffffff16;color:#a8b0cd;
+}
+.eula-read-badge.done{background:#3fd69518;border-color:#3fd69555;color:#7fe0b4}
+.eula-icon-btn{
+	width:34px;height:34px;display:grid;place-items:center;border-radius:9px;cursor:pointer;
+	border:1px solid #ffffff16;background:#ffffff08;color:#a8b0cd;
+}
+.eula-icon-btn:hover{color:#fff;border-color:#ffffff33;background:#ffffff14}
+
+.eula-scroll{
+	min-height:0;overflow-y:auto;overscroll-behavior:contain;
+	padding:20px 26px 26px;display:grid;gap:18px;align-content:start;
+	scrollbar-width:thin;scrollbar-color:#3f68d8 #0a0e1c;
+}
+.eula-scroll::-webkit-scrollbar{width:10px}
+.eula-scroll::-webkit-scrollbar-track{background:#0a0e1c}
+.eula-scroll::-webkit-scrollbar-thumb{
+	border-radius:99px;border:3px solid #0a0e1c;
+	background:linear-gradient(180deg,var(--eu-a),var(--eu-v),var(--eu-b));
+}
+.eula-scroll::-webkit-scrollbar-thumb:hover{background:linear-gradient(180deg,#5d95ff,#9a5cff,#ff5d78)}
+.eula-legal{
+	padding:13px 15px;border-radius:11px;
+	border:1px solid #e6c07a44;background:linear-gradient(135deg,#241b0caa,#0d1224);
+	font:700 12px/1.6 'Space Grotesk',sans-serif;letter-spacing:.04em;color:#f0d9a4;
+}
+.eula-sec h3{
+	display:flex;align-items:center;gap:10px;margin:0 0 8px;
+	font:700 15.5px 'Space Grotesk',sans-serif;color:#f1f3fb;
+}
+.eula-sec h3 span{
+	font-size:11px;font-weight:800;letter-spacing:.06em;color:#6ea3ff;
+	padding:3px 8px;border-radius:6px;background:#2e7cf61a;border:1px solid #2e7cf63d;
+}
+.eula-sec p{margin:0 0 8px;font-size:13.5px;line-height:1.75;color:#b3bad2}
+.eula-sec p:last-child{margin-bottom:0}
+.eula-docs{display:grid;gap:8px}
+.eula-docs a{
+	display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:11px;text-decoration:none;
+	border:1px solid #ffffff14;background:#0a0e1c88;color:#eef1fb;
+	transition:border-color .16s,background .16s,transform .12s;
+}
+.eula-docs a:hover{border-color:#2e7cf688;background:#2e7cf614;transform:translateY(-1px)}
+.eula-doc-ico{
+	width:32px;height:32px;flex:none;display:grid;place-items:center;border-radius:9px;
+	background:#2e7cf61c;border:1px solid #2e7cf644;color:#6ea3ff;
+}
+.eula-doc-meta{min-width:0;display:grid;gap:2px}
+.eula-doc-meta b{font-size:13.5px}
+.eula-doc-meta small{font-size:11.5px;color:#8b93b4}
+.eula-end{
+	display:flex;align-items:center;justify-content:center;gap:8px;
+	padding:12px;border-radius:10px;border:1px dashed #3fd69544;background:#3fd6950d;
+	font-size:12.5px;color:#7fe0b4;
+}
+.eula-progress{height:3px;background:#ffffff0d}
+.eula-progress i{display:block;height:100%;background:linear-gradient(90deg,var(--eu-a),var(--eu-v),var(--eu-b));transition:width .18s ease}
+
+.eula-foot{padding:16px 26px 20px;border-top:1px solid #ffffff10;background:#0b0f1e;display:grid;gap:12px}
+.eula-consent{display:flex;align-items:flex-start;gap:11px;cursor:pointer;font-size:13px;line-height:1.6;color:#c3c9e0}
+.eula-consent input{position:absolute;opacity:0;width:0;height:0}
+.eula-box{
+	width:21px;height:21px;flex:none;margin-top:1px;border-radius:6px;display:grid;place-items:center;
+	border:1px solid #ffffff26;background:#ffffff08;color:transparent;transition:all .16s;
+}
+.eula-consent.on .eula-box{background:linear-gradient(140deg,var(--eu-ok),#2fbf85);border-color:transparent;color:#04150e}
+.eula-consent input:focus-visible + .eula-box{box-shadow:0 0 0 3px #2e7cf655}
+.eula-consent.on span:last-child{color:#eef1fb}
+.eula-error{
+	display:flex;align-items:flex-start;gap:9px;padding:10px 12px;border-radius:9px;
+	border:1px solid #ff2e4e44;background:#ff2e4e12;color:#ffb0bc;font-size:12.5px;line-height:1.5;
+}
+.eula-error svg{flex:none;margin-top:1px;color:#ff6b82}
+.eula-scroll-hint{
+	justify-self:start;display:inline-flex;align-items:center;gap:7px;
+	border:1px dashed #ffffff26;border-radius:8px;background:#ffffff06;color:#a8b0cd;
+	padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;
+}
+.eula-scroll-hint:hover{color:#fff;border-color:#2e7cf688;background:#2e7cf614}
+.eula-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+.eula-btn{
+	display:inline-flex;align-items:center;gap:9px;border-radius:10px;padding:12px 20px;
+	font-size:14px;font-weight:800;cursor:pointer;border:1px solid transparent;
+	transition:filter .15s,background .15s,border-color .15s,transform .12s,box-shadow .18s;
+}
+.eula-btn.primary{background:linear-gradient(110deg,#ff4159,#c11438);color:#fff;box-shadow:0 10px 30px -10px #ff2e4eaa}
+.eula-btn.primary:hover:not(:disabled){filter:brightness(1.1);transform:translateY(-1px)}
+.eula-btn.primary:disabled{opacity:.42;cursor:not-allowed;box-shadow:none}
+.eula-btn.ghost{border-color:#ffffff1f;background:#ffffff08;color:#d8dbe9}
+.eula-btn.ghost:hover:not(:disabled){background:#ffffff14;border-color:#ffffff33}
+.eula-btn.danger{border-color:#ff2e4e55;background:#ff2e4e1c;color:#ff9fae}
+.eula-btn.danger:hover{background:#ff2e4e30}
+.eula-btn:disabled{opacity:.45;cursor:not-allowed}
+.eula-spinner{width:15px;height:15px;border-radius:50%;border:2px solid #ffffff40;border-top-color:#fff;animation:eulaSpin .8s linear infinite}
+.eula-foot-note{margin:0;font-size:11.5px;color:#7f87a6;text-align:right}
+
+.eula-declined{
+	grid-row:1/-1;display:grid;gap:14px;justify-items:center;align-content:center;
+	text-align:center;padding:40px 34px;
+}
+.eula-declined-ico{
+	width:56px;height:56px;display:grid;place-items:center;border-radius:16px;
+	background:#e6c07a1c;border:1px solid #e6c07a44;color:var(--eu-warn);
+}
+.eula-declined h2{margin:0;font:700 22px 'Space Grotesk',sans-serif}
+.eula-declined p{margin:0;max-width:460px;font-size:13.5px;line-height:1.75;color:#a8b0cd}
+.eula-declined-actions{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:6px}
+
+@media (max-width:960px){
+	.eula-gate{padding:12px}
+	.eula-shell{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);height:94vh;width:100%}
+	.eula-side{padding:20px;gap:12px;border-right:0;border-bottom:1px solid #ffffff10}
+	.eula-side h1{font-size:28px}
+	.eula-lead,.eula-points,.eula-ring{display:none}
+	.eula-lang{margin-top:4px}
+	.eula-panel-head,.eula-scroll,.eula-foot{padding-left:18px;padding-right:18px}
+	.eula-foot-note{text-align:left}
+}
+

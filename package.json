@@ -1,0 +1,69 @@
+{
+  "name": "fractal-launcher",
+  "version": "0.6.0",
+  "private": true,
+  "author": "Fractal Interactive",
+  "description": "FractalLauncher - Minecraft launcher for Windows",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.electron.json && tsc -b && vite build && electron-builder",
+    "build:dir": "tsc -p tsconfig.electron.json && tsc -b && vite build && electron-builder --dir",
+    "electron:dev": "tsc -p tsconfig.electron.json && concurrently -k \"vite\" \"wait-on http://localhost:5173 && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .\"",
+    "build:installer": "npm run tauri:build -- --no-bundle && node scripts/build-installer.mjs",
+    "build:web": "tsc -b && vite build",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "dompurify": "^3.2.3",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "~5.7.2",
+    "vite": "^6.0.5"
+  },
+  "build": {
+    "appId": "org.fractalinteractive.launcher",
+    "productName": "FractalLauncher",
+    "icon": "build/icon.ico",
+    "extraResources": [
+      {
+        "from": "build/icon.ico",
+        "to": "icon.ico"
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "squirrel"
+      ],
+      "icon": "build/icon.ico"
+    },
+    "squirrelWindows": {
+      "artifactName": "FractalLauncher-${version}-Setup.${ext}",
+      "iconUrl": "https://github.com/CatCosYT/FractalLauncher/blob/master/icon.ico?raw=true",
+      "msi": false
+    }
+  }
+}
