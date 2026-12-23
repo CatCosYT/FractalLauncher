@@ -24,7 +24,7 @@ use url::Url;
 
 pub const MAX_REDIRECTS: usize = 8;
 pub const HASH_CHUNK_SIZE: usize = 64 * 1024;
-pub const USER_AGENT: &str = "FractalLauncher/0.6.0 (https://github.com/CatCosYT/FractalLauncher; catcosyt@gmail.com)";
+pub const USER_AGENT: &str = "FractalLauncher/0.6.1 (https://github.com/CatCosYT/FractalLauncher; catcosyt@gmail.com)";
 
 const KEYRING_CHUNK_UTF16_LIMIT: usize = 1000;
 

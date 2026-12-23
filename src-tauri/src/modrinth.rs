@@ -190,7 +190,7 @@ pub fn candidate_full_modrinth_icon(url: &str) -> Option<String> {
 async fn head_ok(http: &Client, url: &str) -> bool {
 	match http
 		.head(url)
-		.header("User-Agent", "FractalLauncher/0.6.0 (https://github.com/CatCosYT/FractalLauncher; catcosyt@gmail.com)")
+		.header("User-Agent", "FractalLauncher/0.6.1 (https://github.com/CatCosYT/FractalLauncher; catcosyt@gmail.com)")
 		.send()
 		.await
 	{
