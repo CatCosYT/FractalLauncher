@@ -37,6 +37,23 @@ export type AccountActionResult = {
 	error?: string;
 };
 
+export type AccountSkinHistoryItem = {
+	id: string;
+	url: string;
+	dataUrl?: string;
+	model: "classic" | "slim";
+	active: boolean;
+};
+
+export type AccountCapeItem = {
+	id: string;
+	alias: string;
+	url: string;
+	dataUrl?: string;
+	active: boolean;
+	provider: AccountProvider;
+};
+
 export type UnifiedSkinInfo = {
 	provider: AccountProvider;
 	username: string;
@@ -48,6 +65,8 @@ export type UnifiedSkinInfo = {
 	hasSkin: boolean;
 	hasCape: boolean;
 	canUpload: boolean;
+	skinsHistory?: AccountSkinHistoryItem[];
+	capes?: AccountCapeItem[];
 };
 
 export type UnifiedSkinActionResult = {
@@ -358,20 +377,19 @@ export type ElySkinInfo = {
 };
 
 export type AppUpdateInfo = {
-  available: boolean;
-  critical?: boolean;
-  currentVersion: string;
-  latestVersion: string;
-  tagName: string;
-  releaseName: string;
-  body: string;
-  publishedAt: string;
-  htmlUrl: string;
-  downloadUrl?: string | null;
-  assetName?: string | null;
-  assetSize?: number | null;
+	available: boolean;
+	critical?: boolean;
+	currentVersion: string;
+	latestVersion: string;
+	tagName: string;
+	releaseName: string;
+	body: string;
+	publishedAt: string;
+	htmlUrl: string;
+	downloadUrl?: string | null;
+	assetName?: string | null;
+	assetSize?: number | null;
 };
-
 
 export interface LauncherAPI {
 	getAccountsState(): Promise<AccountsState>;
@@ -395,12 +413,20 @@ export interface LauncherAPI {
 		dataUrl?: string;
 		model: "classic" | "slim";
 	}) => Promise<UnifiedSkinActionResult>;
+	equipAccountHistorySkin(args: {
+		accountId?: string;
+		url: string;
+		model: "classic" | "slim";
+	}): Promise<UnifiedSkinActionResult>;
+	setAccountCape(args: {
+		accountId?: string;
+		capeId?: string | null;
+	}): Promise<UnifiedSkinActionResult>;
 	resetAccountSkin(accountId?: string): Promise<UnifiedSkinActionResult>;
 
 	checkAppUpdate(args: { currentVersion: string; includePrerelease?: boolean }): Promise<AppUpdateInfo>;
 	installAppUpdate(args: { taskId?: string; downloadUrl: string; assetName: string; assetSize?: number }): Promise<void>;
 	onAppUpdateProgress(cb: (payload: { taskId?: string; stage: string; message: string; completed?: number; total?: number }) => void): () => void;
-
 
 	pickJavaExecutable(): Promise<string | null>;
 	setCustomJavaPath(args: { majorVersion: number; javaPath?: string | null }): Promise<LauncherSettings>;

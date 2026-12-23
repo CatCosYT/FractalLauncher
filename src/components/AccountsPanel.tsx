@@ -109,7 +109,7 @@ export default function AccountsPanel({
 	authCbRef.current = onAuthOpenChange;
 
 	const active = accountsState.active;
-	const activeSkinUrl = skin?.skinUrl || skin?.skinDataUrl;
+	const activeSkinUrl = skin?.skinDataUrl || skin?.skinUrl;
 	const providerLabel = (p: AccountProvider) => t(`provider.${p}`);
 
 	const skinReqSeqRef = useRef(0);
@@ -403,7 +403,7 @@ export default function AccountsPanel({
 	const skinUrlFor = (acc: StoredAccount) =>
 		acc.id === accountsState.activeId
 			? activeSkinUrl
-			: accountSkins[acc.id]?.skinUrl || accountSkins[acc.id]?.skinDataUrl;
+			: accountSkins[acc.id]?.skinDataUrl || accountSkins[acc.id]?.skinUrl;
 
 	return (
 		<>

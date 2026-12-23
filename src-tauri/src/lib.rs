@@ -26,9 +26,9 @@ use tauri_plugin_opener::OpenerExt;
 
 use accounts::{
 	AccountActionResult, AccountsState, UnifiedSkinActionResult, UnifiedSkinInfo,
-	add_ely_account, add_msa_account, add_offline_account, get_account_skin,
-	get_accounts_state, remove_account, reset_account_skin, set_active_account,
-	upload_account_skin_from_source 
+	add_ely_account, add_msa_account, add_offline_account, equip_account_history_skin,
+	get_account_skin, get_accounts_state, remove_account, reset_account_skin, set_account_cape,
+	set_active_account, upload_account_skin_from_source,
 };
 use config::{
 	AppState, LauncherPaths, LauncherSettingsResponse, PathsConfig, StorageStats,
@@ -196,6 +196,37 @@ struct AccountUploadSkinArgs {
 	file_path: Option<String>,
 	data_url: Option<String>,
 	model: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EquipHistorySkinArgs {
+	account_id: Option<String>,
+	url: String,
+	model: String,
+}
+
+#[tauri::command]
+async fn accounts_equip_history_skin(
+	state: State<'_, AppState>,
+	args: EquipHistorySkinArgs,
+) -> Result<UnifiedSkinActionResult, String> {
+	equip_account_history_skin(&state, args.account_id.as_deref(), &args.url, &args.model).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAccountCapeArgs {
+	account_id: Option<String>,
+	cape_id: Option<String>,
+}
+
+#[tauri::command]
+async fn accounts_set_cape(
+	state: State<'_, AppState>,
+	args: SetAccountCapeArgs,
+) -> Result<UnifiedSkinActionResult, String> {
+	set_account_cape(&state, args.account_id.as_deref(), args.cape_id.as_deref()).await
 }
 
 #[tauri::command]
@@ -3192,6 +3223,8 @@ pub fn run() {
 			Ok(())
 		})
 		.invoke_handler(tauri::generate_handler![
+			accounts_equip_history_skin,
+			accounts_set_cape,
 			accounts_get_state,
 			accounts_set_active,
 			accounts_add_offline,

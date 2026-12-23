@@ -1194,3 +1194,322 @@
   overflow: hidden;
 }
 #fxs-update .fxs-folder-btns a.primary { text-decoration: none; }
+
+.sls-sec-head-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.sls-cape-hide-btn {
+	padding: 4px 10px;
+	font-size: 12px;
+}
+.sls-cape-2d {
+	width: 60px;
+	height: 96px;
+	image-rendering: pixelated;
+	border-radius: 4px;
+	box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+}
+
+/* Фикс прыжка скролла: отключаем scroll anchoring и фиксируем высоту плиток */
+.fxs-scroll,
+.sls-card,
+.sls-body,
+.sls-right,
+.sls-grid {
+	overflow-anchor: none;
+}
+
+.sls-body {
+	align-items: start;
+}
+
+.sls-left {
+	position: sticky;
+	top: 0;
+}
+
+.sls-player-name {
+	text-align: center;
+	font-weight: 700;
+	font-size: 14px;
+	margin-bottom: 6px;
+}
+
+.sls-tile {
+	height: 176px;
+}
+
+.sls-tile-media {
+	width: 96px;
+	height: 120px;
+	flex: 0 0 120px;
+	display: grid;
+	place-items: center;
+}
+
+.sls-tile-media img,
+.sls-tile-skel,
+.sls-2d {
+	width: 96px;
+	height: 120px;
+}
+
+.sls-cape-2d {
+	width: 66px;
+	height: 106px;
+	image-rendering: pixelated;
+	border-radius: 4px;
+	box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+}
+
+.sls-sec-head-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.sls-cape-hide-btn {
+	padding: 4px 10px;
+	font-size: 12px;
+}
+
+/* Модалка «Editing skin» */
+.sls-edit-backdrop {
+	position: fixed;
+	inset: 0;
+	z-index: 60;
+	background: rgba(5, 7, 14, 0.72);
+	backdrop-filter: blur(8px);
+	display: grid;
+	place-items: center;
+	padding: 20px;
+}
+
+.sls-edit-modal {
+	width: min(620px, 100%);
+	background: var(--bg-elevated, #141722);
+	border: 1px solid rgba(255, 255, 255, 0.08);
+	border-radius: 16px;
+	box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65);
+	overflow: hidden;
+}
+
+.sls-edit-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 16px 20px;
+	border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+	font-size: 16px;
+}
+
+.sls-edit-body {
+	display: grid;
+	grid-template-columns: 230px 1fr;
+	gap: 22px;
+	padding: 20px;
+	align-items: start;
+}
+
+.sls-edit-left {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 8px;
+}
+
+.sls-edit-stage {
+	width: 220px;
+	height: 270px;
+	border-radius: 12px;
+	background: radial-gradient(circle at 50% 60%, rgba(255, 255, 255, 0.04), transparent 72%);
+}
+
+.sls-edit-right {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+}
+
+.sls-edit-group {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.sls-edit-label-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+}
+
+.sls-edit-label {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--text, #eef1fb);
+}
+
+.sls-replace-btn {
+	align-self: flex-start;
+}
+
+.sls-arm-row {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+}
+
+.sls-arm-opt {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	background: transparent;
+	border: 0;
+	padding: 4px 2px;
+	color: var(--text-muted, #9aa3bf);
+	font-size: 13px;
+	cursor: pointer;
+}
+
+.sls-arm-opt.active {
+	color: var(--text, #fff);
+	font-weight: 600;
+}
+
+.sls-radio {
+	width: 16px;
+	height: 16px;
+	border-radius: 50%;
+	border: 2px solid rgba(255, 255, 255, 0.25);
+	position: relative;
+}
+
+.sls-arm-opt.active .sls-radio {
+	border-color: var(--ok, #2dd881);
+}
+
+.sls-arm-opt.active .sls-radio::after {
+	content: "";
+	position: absolute;
+	inset: 3px;
+	border-radius: 50%;
+	background: var(--ok, #2dd881);
+}
+
+.sls-cape-grid {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 10px;
+}
+
+.sls-cape-opt {
+	height: 92px;
+	border-radius: 10px;
+	border: 2px solid rgba(255, 255, 255, 0.08);
+	background: rgba(255, 255, 255, 0.03);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	padding: 6px;
+	cursor: pointer;
+	color: var(--text-muted, #9aa3bf);
+	font-size: 11px;
+	transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.sls-cape-opt:hover:not(:disabled) {
+	background: rgba(255, 255, 255, 0.06);
+	border-color: rgba(255, 255, 255, 0.22);
+}
+
+.sls-cape-opt.active {
+	border-color: var(--ok, #2dd881);
+	background: rgba(45, 216, 129, 0.08);
+	color: var(--text, #fff);
+}
+
+.sls-cape-opt:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+
+.sls-cape-opt-canvas {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+	image-rendering: pixelated;
+	border-radius: 4px;
+}
+
+.sls-edit-foot {
+	display: flex;
+	justify-content: flex-end;
+	gap: 10px;
+	padding: 14px 20px;
+	border-top: 1px solid rgba(255, 255, 255, 0.06);
+	background: rgba(0, 0, 0, 0.14);
+}
+
+.sls-viewer {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+}
+
+.sls-viewer-canvas {
+	width: 100%;
+	height: 100%;
+	display: block;
+}
+
+.sls-edit-backdrop {
+	position: fixed;
+	inset: 0;
+	z-index: 1200;
+	background: rgba(5, 7, 14, 0.72);
+	backdrop-filter: blur(8px);
+	display: grid;
+	place-items: center;
+	padding: 20px;
+}
+
+.sls-edit-stage {
+	position: relative;
+	width: 220px;
+	height: 270px;
+	overflow: hidden;
+	border-radius: 12px;
+	background: radial-gradient(circle at 50% 60%, rgba(255, 255, 255, 0.04), transparent 72%);
+}
+
+.sls-edit-body {
+	display: grid;
+	grid-template-columns: 240px 1fr;
+	gap: 22px;
+	padding: 20px;
+	align-items: center;
+}
+
+.sls-edit-left {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	padding-top: 10px;
+}
+
+.sls-edit-stage {
+	position: relative;
+	width: 236px;
+	height: 296px;
+	overflow: hidden;
+	border-radius: 12px;
+	background: radial-gradient(circle at 50% 62%, rgba(255, 255, 255, 0.04), transparent 72%);
+}

@@ -1,7 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
 	Check, ChevronDown, ChevronUp, Download, MoveHorizontal, Pencil, Plus,
-	RefreshCw, Search, Trash2, X
+	RefreshCw, Save, Search, Sparkles, Trash2, Upload, X
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { AccountsState, UnifiedSkinInfo } from "../vite-env";
@@ -27,7 +28,9 @@ type SkinItem = {
 	model: "classic" | "slim";
 	url: string;
 	filePath?: string;
-	source: "file" | "lookup" | "default" | "entry";
+	rawUrl?: string;
+	isActive?: boolean;
+	source: "file" | "lookup" | "default" | "entry" | "history";
 	addedAt?: number;
 };
 
@@ -41,7 +44,7 @@ function loadGallery(): SkinItem[] {
 		const p = JSON.parse(raw);
 		if (!Array.isArray(p)) return [];
 		return p
-			.filter((x: any) => x && typeof x.id === "string" && typeof x.dataUrl === "string" && x.source !== "entry" && x.source !== "default")
+			.filter((x: any) => x && typeof x.id === "string" && typeof x.dataUrl === "string" && x.source !== "entry" && x.source !== "default" && x.source !== "history")
 			.map((x: any) => ({
 				id: x.id, name: x.name || "Skin", model: x.model === "slim" ? "slim" : "classic",
 				url: x.dataUrl, filePath: x.filePath, source: x.source, addedAt: x.addedAt || 0
@@ -137,7 +140,29 @@ function boxGeo(THREE: any, w: number, h: number, d: number, u: number, v: numbe
 	return g;
 }
 
-function buildRig(THREE: any, tex: any, slim: boolean) {
+function buildCapeGeo(THREE: any, tw: number, th: number) {
+	const g = new THREE.BoxGeometry(10, 16, 1);
+	const s = tw * 17 === th * 22 ? tw / 22 : tw / 64;
+	const rects: [number, number, number, number, boolean][] = [
+		[0, 1, 1, 16, false],
+		[11, 1, 1, 16, false],
+		[1, 0, 10, 1, false],
+		[11, 0, 10, 1, true],
+		[12, 1, 10, 16, false],
+		[1, 1, 10, 16, false]
+	];
+	const uv = g.attributes.uv;
+	rects.forEach(([rx, ry, rw, rh, flip], i) => {
+		const u0 = (rx * s) / tw, u1 = ((rx + rw) * s) / tw, vT = 1 - (ry * s) / th, vB = 1 - ((ry + rh) * s) / th;
+		uv.setXY(i * 4, u0, flip ? vB : vT); uv.setXY(i * 4 + 1, u1, flip ? vB : vT);
+		uv.setXY(i * 4 + 2, u0, flip ? vT : vB); uv.setXY(i * 4 + 3, u1, flip ? vT : vB);
+	});
+	uv.needsUpdate = true;
+	g.translate(0, -8, -0.5);
+	return g;
+}
+
+function buildRig(THREE: any, tex: any, slim: boolean, capeTex?: any) {
 	const img = tex.image as { width: number; height: number };
 	const tw = img.width, th = img.height, legacy = th * 2 === tw;
 	const armW = slim ? 3 : 4, armCx = -(armW / 2 - 1);
@@ -192,8 +217,25 @@ function buildRig(THREE: any, tex: any, slim: boolean) {
 		{ w: 4, h: 12, d: 4, u: 16, v: 48, cx: 0, cy: -6, cz: 0 },
 		{ w: 4, h: 12, d: 4, u: 0, v: 48, cx: 0, cy: -6, cz: 0, inf: 0.25, ov: true }
 	]);
+
+	let capePivot: any = null;
+	if (capeTex?.image) {
+		const cImg = capeTex.image as { width: number; height: number };
+		capePivot = new THREE.Group();
+		capePivot.position.set(0, 12, -2);
+		const capeMat = new THREE.MeshStandardMaterial({
+			map: capeTex, transparent: true, alphaTest: 0.5,
+			side: THREE.DoubleSide, roughness: 0.85, metalness: 0.04
+		});
+		mats.push(capeMat);
+		const capeMesh = new THREE.Mesh(buildCapeGeo(THREE, cImg.width, cImg.height), capeMat);
+		capePivot.add(capeMesh);
+		meshes.push(capeMesh);
+		torso.add(capePivot);
+	}
+
 	return {
-		group, bones, mats, meshes,
+		group, bones, capePivot, mats, meshes,
 		dispose() { meshes.forEach(m => m.geometry.dispose()); mats.forEach(m => m.dispose()); }
 	};
 }
@@ -308,7 +350,33 @@ function Skin2D({ url, model }: { url: string; model: "classic" | "slim" }) {
 	return <canvas ref={ref} className="sls-2d" aria-hidden="true" />;
 }
 
-function SkinViewer({ url, model }: { url?: string; model: "classic" | "slim" }) {
+function CapeThumb({ url, className = "sls-cape-2d" }: { url: string; className?: string }) {
+	const ref = useRef<HTMLCanvasElement | null>(null);
+	useEffect(() => {
+		const c = ref.current;
+		if (!c) return;
+		const ctx = c.getContext("2d");
+		if (!ctx) return;
+		let cancelled = false;
+		const img = new window.Image();
+		img.crossOrigin = "anonymous";
+		img.onload = () => {
+			if (cancelled) return;
+			const s = img.width * 17 === img.height * 22 ? img.width / 22 : img.width / 64;
+			const k = 6;
+			c.width = 10 * k;
+			c.height = 16 * k;
+			ctx.imageSmoothingEnabled = false;
+			ctx.clearRect(0, 0, c.width, c.height);
+			ctx.drawImage(img, 1 * s, 1 * s, 10 * s, 16 * s, 0, 0, c.width, c.height);
+		};
+		img.src = url;
+		return () => { cancelled = true; };
+	}, [url]);
+	return <canvas ref={ref} className={className} aria-hidden="true" />;
+}
+
+function SkinViewer({ url, capeUrl, model }: { url?: string; capeUrl?: string; model: "classic" | "slim" }) {
 	const hostRef = useRef<HTMLDivElement | null>(null);
 	const worldRef = useRef<any>(null);
 	const [loading, setLoading] = useState(true);
@@ -321,18 +389,22 @@ function SkinViewer({ url, model }: { url?: string; model: "classic" | "slim" })
 			const { THREE, OrbitControls } = await loadThree();
 			if (disposed || !hostRef.current) return;
 			const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+			renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 			renderer.setClearColor(0x000000, 0);
 			renderer.outputColorSpace = THREE.SRGBColorSpace;
 			renderer.domElement.className = "sls-viewer-canvas";
+			renderer.domElement.style.width = "100%";
+			renderer.domElement.style.height = "100%";
+			renderer.domElement.style.display = "block";
 			host.appendChild(renderer.domElement);
 			const scene = new THREE.Scene();
 			scene.add(new THREE.HemisphereLight(0xffffff, 0x232a48, 1.2));
 			const key = new THREE.DirectionalLight(0xffffff, 1.8); key.position.set(28, 46, 38); scene.add(key);
 			const rim = new THREE.DirectionalLight(0x8fa8ff, 0.8); rim.position.set(-32, 22, -26); scene.add(rim);
-			const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 400);
-			camera.position.set(-14, 20, 66);
+			const camera = new THREE.PerspectiveCamera(33, 1, 0.1, 400);
+			camera.position.set(-11.5, 19, 59);
 			const controls = new OrbitControls(camera, renderer.domElement);
-			controls.target.set(0, 15, 0);
+			controls.target.set(0, 16.8, 0);
 			controls.enablePan = false;
 			controls.enableZoom = false;
 			controls.enableDamping = true;
@@ -345,7 +417,6 @@ function SkinViewer({ url, model }: { url?: string; model: "classic" | "slim" })
 				const w = host.clientWidth, h = host.clientHeight;
 				if (w < 2 || h < 2) return;
 				renderer.setSize(w, h, false);
-				renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 				camera.aspect = w / h;
 				camera.updateProjectionMatrix();
 			};
@@ -355,7 +426,7 @@ function SkinViewer({ url, model }: { url?: string; model: "classic" | "slim" })
 			const vel: any = {};
 			(Object.keys(zeroPose()) as BoneId[]).forEach(b => { vel[b] = { x: { v: 0 }, y: { v: 0 }, z: { v: 0 } }; });
 			const world = {
-				THREE, renderer, scene, camera, controls, rig: null as any, tex: null as any, ro, vel,
+				THREE, renderer, scene, camera, controls, rig: null as any, tex: null as any, capeTex: null as any, ro, vel,
 				emote: null as null | { key: string; start: number; total: number },
 				nextEmote: 5 + Math.random() * 3, lastEmote: "",
 				at: 0, rootY: { v: 0 }, rootX: { v: 0 }
@@ -413,6 +484,9 @@ function SkinViewer({ url, model }: { url?: string; model: "classic" | "slim" })
 						r.y = wrapA(dampA(r.y, p[1], v.y, st, dt));
 						r.z = wrapA(dampA(r.z, p[2], v.z, st, dt));
 					});
+					if (world.rig.capePivot) {
+						world.rig.capePivot.rotation.x = 0.09 + Math.max(0, br) * 0.025 + Math.max(0, -tgt.torso[0]) * 0.25;
+					}
 					const g = world.rig.group;
 					g.position.y = damp(g.position.y, br * 0.12, world.rootY, 0.2, dt);
 					g.position.x = damp(g.position.x, shift * 0.22, world.rootX, 0.3, dt);
@@ -432,6 +506,7 @@ function SkinViewer({ url, model }: { url?: string; model: "classic" | "slim" })
 				w.controls.dispose();
 				if (w.rig) { w.scene.remove(w.rig.group); w.rig.dispose(); }
 				w.tex?.dispose();
+				w.capeTex?.dispose();
 				w.renderer.dispose();
 				w.renderer.domElement.remove();
 				worldRef.current = null;
@@ -453,16 +528,26 @@ function SkinViewer({ url, model }: { url?: string; model: "classic" | "slim" })
 				try { tex = await loadSkinTex(THREE, fallback); }
 				catch { if (!cancelled) setLoading(false); return; }
 			}
-			if (cancelled || !worldRef.current) { tex.dispose(); return; }
+			let capeTex: any = null;
+			if (capeUrl) {
+				try { capeTex = await loadSkinTex(THREE, capeUrl); } catch { capeTex = null; }
+			}
+			if (cancelled || !worldRef.current) {
+				tex.dispose();
+				capeTex?.dispose();
+				return;
+			}
 			if (w.rig) { w.scene.remove(w.rig.group); w.rig.dispose(); }
 			w.tex?.dispose();
+			w.capeTex?.dispose();
 			w.tex = tex;
-			w.rig = buildRig(THREE, tex, model === "slim");
+			w.capeTex = capeTex;
+			w.rig = buildRig(THREE, tex, model === "slim", capeTex);
 			w.scene.add(w.rig.group);
 			setLoading(false);
 		})();
 		return () => { cancelled = true; };
-	}, [url, model]);
+	}, [url, capeUrl, model]);
 
 	return (
 		<div className="sls-viewer" ref={hostRef}>
@@ -471,9 +556,9 @@ function SkinViewer({ url, model }: { url?: string; model: "classic" | "slim" })
 	);
 }
 
-function SkinTile({ item, worn, selected, applying, canApply, onPick, onApply, onDelete, onDownload }: {
+function SkinTile({ item, worn, selected, applying, canApply, onPick, onApply, onEdit, onDelete, onDownload }: {
 	item: SkinItem; worn: boolean; selected: boolean; applying: boolean; canApply: boolean;
-	onPick: () => void; onApply: () => void; onDelete?: () => void; onDownload: () => void;
+	onPick: () => void; onApply: () => void; onEdit: () => void; onDelete?: () => void; onDownload: () => void;
 }) {
 	const { t } = useI18n();
 	const [thumb, setThumb] = useState<string | null | undefined>(
@@ -492,11 +577,13 @@ function SkinTile({ item, worn, selected, applying, canApply, onPick, onApply, o
 			onClick={onPick} role="button" tabIndex={0}
 			onKeyDown={e => e.key === "Enter" && onPick()} title={item.name}
 		>
-			{thumb
-				? <img src={thumb} alt={item.name} draggable={false} />
-				: thumb === null
-					? <Skin2D url={item.url} model={item.model} />
-					: <div className="sls-tile-skel" />}
+			<div className="sls-tile-media">
+				{thumb
+					? <img src={thumb} alt={item.name} draggable={false} />
+					: thumb === null
+						? <Skin2D url={item.url} model={item.model} />
+						: <div className="sls-tile-skel" />}
+			</div>
 			{worn && <span className="sls-tile-check"><Check size={13} strokeWidth={3} /></span>}
 			<span className="sls-tile-name">{item.name}</span>
 			<div className="sls-tile-actions" onClick={e => e.stopPropagation()}>
@@ -505,6 +592,7 @@ function SkinTile({ item, worn, selected, applying, canApply, onPick, onApply, o
 						{applying ? <span className="spinner-sm" /> : <Check size={13} />}
 					</button>
 				)}
+				<button type="button" className="sls-tile-btn" title={t("skins.edit")} onClick={onEdit}><Pencil size={12} /></button>
 				<button type="button" className="sls-tile-btn" title={t("skins.downloadPng")} onClick={onDownload}><Download size={13} /></button>
 				{onDelete && <button type="button" className="sls-tile-btn danger" title={t("skins.remove")} onClick={onDelete}><Trash2 size={13} /></button>}
 			</div>
@@ -521,6 +609,8 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 	const { t } = useI18n();
 	const active = accountsState.active;
 	const online = Boolean(active && active.provider !== "offline");
+	const onSkinChangeRef = useRef(onSkinChange);
+	onSkinChangeRef.current = onSkinChange;
 
 	const [skin, setSkin] = useState<UnifiedSkinInfo | null>(null);
 	const [gallery, setGallery] = useState<SkinItem[]>(() => loadGallery());
@@ -528,8 +618,18 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 	const [wornId, setWornId] = useState<string | null>(null);
 	const [applyingId, setApplyingId] = useState<string | null>(null);
 	const [query, setQuery] = useState("");
-	const [openSecs, setOpenSecs] = useState({ saved: true, defaults: true });
+	const [openSecs, setOpenSecs] = useState({ saved: true, history: true, defaults: true });
 	const [studioOpen, setStudioOpen] = useState(false);
+
+	const [editOpen, setEditOpen] = useState(false);
+	const [editTextureUrl, setEditTextureUrl] = useState("");
+	const [editFilePath, setEditFilePath] = useState<string | undefined>(undefined);
+	const [editHistoryRawUrl, setEditHistoryRawUrl] = useState<string | undefined>(undefined);
+	const [editSourceItem, setEditSourceItem] = useState<SkinItem | null>(null);
+	const [editModel, setEditModel] = useState<"classic" | "slim">("classic");
+	const [editCapeId, setEditCapeId] = useState<string | null>(null);
+	const [editSaving, setEditSaving] = useState(false);
+
 	const seqRef = useRef(0);
 
 	const refreshSkin = useCallback(async (force = false) => {
@@ -538,19 +638,34 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 			const info = await window.launcher.getAccountSkin({ accountId: accountsState.activeId, forceRefresh: force });
 			if (seq !== seqRef.current) return;
 			setSkin(info);
-			onSkinChange(info);
+			onSkinChangeRef.current(info);
 		} catch {
 			if (seq === seqRef.current) setSkin(null);
 		}
-	}, [accountsState.activeId, onSkinChange]);
+	}, [accountsState.activeId]);
 
 	useEffect(() => {
 		setSelectedId(null);
+		setEditOpen(false);
 		try { setWornId(localStorage.getItem(wornKey(accountsState.activeId))); } catch { setWornId(null); }
 		void refreshSkin();
 	}, [accountsState.activeId, refreshSkin]);
 
-	const currentUrl = skin?.skinUrl || skin?.skinDataUrl;
+	useEffect(() => {
+		if (!editOpen && !studioOpen) return;
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				e.stopPropagation();
+				if (editOpen && !editSaving) setEditOpen(false);
+				else if (studioOpen) setStudioOpen(false);
+			}
+		};
+		window.addEventListener("keydown", onKey, true);
+		return () => window.removeEventListener("keydown", onKey, true);
+	}, [editOpen, editSaving, studioOpen]);
+
+	const currentUrl = skin?.skinDataUrl || skin?.skinUrl;
 	const entryItem: SkinItem | null = useMemo(() => {
 		const url = skin?.skinDataUrl || skin?.skinUrl;
 		if (!skin || !url) return null;
@@ -562,29 +677,81 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 		};
 	}, [skin, active?.username, accountsState.activeId]);
 
+	const historyItems: SkinItem[] = useMemo(() => {
+		return (skin?.skinsHistory || [])
+			.filter(h => Boolean(h.dataUrl || h.url))
+			.map((h, idx) => ({
+				id: `hist-${h.id || idx}`,
+				name: h.active
+					? (active?.username || "Active")
+					: `${t("skins.historyItem")} #${idx + 1}`,
+				model: h.model === "slim" ? "slim" : "classic",
+				url: h.dataUrl || h.url,
+				rawUrl: h.url,
+				isActive: h.active,
+				source: "history" as const
+			}));
+	}, [skin?.skinsHistory, active?.username, t]);
+
 	const savedItems = useMemo(() => {
 		const user = gallery.filter(x => x.source !== "default" && (!entryItem || x.url !== entryItem.url));
 		return entryItem ? [entryItem, ...user] : user;
 	}, [gallery, entryItem]);
 
-	const isWorn = useCallback((it: SkinItem) =>
-		it.source === "entry" || it.id === wornId || (Boolean(currentUrl) && it.url === currentUrl),
-	[wornId, currentUrl]);
+	const isWorn = useCallback((it: SkinItem) => {
+		if (it.source === "entry") return true;
+		if (it.source === "history") return Boolean(it.isActive);
+		return it.id === wornId || (Boolean(currentUrl) && it.url === currentUrl);
+	}, [wornId, currentUrl]);
 
 	const selectedItem = useMemo(
-		() => [...savedItems, ...DEFAULT_SKINS].find(x => x.id === selectedId) || null,
-		[savedItems, selectedId]
+		() => [...historyItems, ...savedItems, ...DEFAULT_SKINS].find(x => x.id === selectedId) || null,
+		[historyItems, savedItems, selectedId]
 	);
 	const previewUrl = selectedItem?.url || currentUrl || (skin?.model === "slim" ? DEFAULT_SKINS[1].url : DEFAULT_SKINS[0].url);
 	const previewModel = selectedItem?.model || skin?.model || "classic";
 	const previewName = active?.username || skin?.username || "Player";
 
+	const capesList = skin?.capes || [];
+	const activeCape = capesList.find(c => c.active) || null;
+	const previewCapeUrl =
+		activeCape?.dataUrl ||
+		activeCape?.url ||
+		skin?.capeDataUrl ||
+		skin?.capeUrl;
+
+	const editCapeObj = capesList.find(c => c.id === editCapeId) || null;
+	const editCapeUrl = editCapeObj?.dataUrl || editCapeObj?.url || undefined;
+
 	const q = query.trim().toLowerCase();
 	const match = (it: SkinItem) => !q || it.name.toLowerCase().includes(q);
+	const visibleHistory = historyItems.filter(match);
 	const visibleSaved = savedItems.filter(match);
 	const visibleDefaults = DEFAULT_SKINS.filter(match);
 
 	function persistGallery(next: SkinItem[]) { setGallery(next); saveGallery(next); }
+
+	async function resolveUploadSource(url: string, filePath?: string, name = "skin") {
+		let fp = filePath;
+		let dataUrl: string | undefined = url.startsWith("data:") ? url : undefined;
+		if (!fp && !dataUrl) {
+			const cached = skinFileCache.get(url);
+			if (cached) { fp = cached.filePath; dataUrl = cached.dataUrl; }
+			else {
+				const bridge = (window.launcher as any).fetchSkinPng;
+				if (typeof bridge === "function") {
+					const r = await bridge({ url, fileName: `${name}.png` });
+					skinFileCache.set(url, { filePath: r.filePath, dataUrl: r.dataUrl });
+					fp = r.filePath; dataUrl = r.dataUrl;
+				} else {
+					const res = await fetch(url, { mode: "cors" });
+					if (!res.ok) throw new Error(String(res.status));
+					dataUrl = await blobToDataUrl(await res.blob());
+				}
+			}
+		}
+		return { filePath: fp, dataUrl };
+	}
 
 	async function applyItem(it: SkinItem) {
 		if (!active || !online) {
@@ -593,32 +760,16 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 		}
 		setApplyingId(it.id);
 		try {
-			let filePath = it.filePath;
-			let dataUrl: string | undefined = it.url.startsWith("data:") ? it.url : undefined;
-			if (!filePath && !dataUrl) {
-				const cached = skinFileCache.get(it.url);
-				if (cached) { filePath = cached.filePath; dataUrl = cached.dataUrl; }
-				else {
-					const bridge = (window.launcher as any).fetchSkinPng;
-					if (typeof bridge === "function") {
-						const r = await bridge({ url: it.url, fileName: `${it.name}.png` });
-						skinFileCache.set(it.url, { filePath: r.filePath, dataUrl: r.dataUrl });
-						filePath = r.filePath; dataUrl = r.dataUrl;
-					} else {
-						try {
-							const res = await fetch(it.url, { mode: "cors" });
-							if (!res.ok) throw new Error(String(res.status));
-							dataUrl = await blobToDataUrl(await res.blob());
-						} catch {
-							const a = document.createElement("a");
-							a.href = it.url; a.download = `${it.name}.png`; a.click();
-							onNotify(t("skins.downloadFallbackHint"));
-							return;
-						}
-					}
-				}
+			let src;
+			try {
+				src = await resolveUploadSource(it.url, it.filePath, it.name);
+			} catch {
+				const a = document.createElement("a");
+				a.href = it.url; a.download = `${it.name}.png`; a.click();
+				onNotify(t("skins.downloadFallbackHint"));
+				return;
 			}
-			const r = await window.launcher.uploadAccountSkin({ accountId: active.id, filePath, dataUrl, model: it.model } as any);
+			const r = await window.launcher.uploadAccountSkin({ accountId: active.id, filePath: src.filePath, dataUrl: src.dataUrl, model: it.model } as any);
 			if (r.ok) {
 				setWornId(it.id);
 				try { localStorage.setItem(wornKey(active.id), it.id); } catch {}
@@ -635,6 +786,126 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 			onError(e?.message || t("skins.uploadFailed"));
 		} finally {
 			setApplyingId(null);
+		}
+	}
+
+	async function applyHistoryItem(it: SkinItem) {
+		if (!active || active.provider !== "msa" || !it.rawUrl) return;
+		setApplyingId(it.id);
+		try {
+			const r = await window.launcher.equipAccountHistorySkin({
+				accountId: active.id,
+				url: it.rawUrl,
+				model: it.model
+			});
+			if (r.ok) {
+				await refreshSkin(true);
+				onNotify(r.message);
+			} else {
+				onError(r.message);
+			}
+		} catch (e: any) {
+			onError(e?.message || t("skins.uploadFailed"));
+		} finally {
+			setApplyingId(null);
+		}
+	}
+
+	function openEditModal(target?: SkinItem) {
+		const item = target || selectedItem || entryItem;
+		setEditSourceItem(item || null);
+		setEditTextureUrl(item?.url || previewUrl);
+		setEditFilePath(item?.filePath);
+		setEditHistoryRawUrl(item?.source === "history" ? item.rawUrl : undefined);
+		setEditModel(item?.model || previewModel);
+		setEditCapeId(activeCape?.id ?? null);
+		setEditOpen(true);
+	}
+
+	async function handleReplaceTexture() {
+		try {
+			const f = await window.launcher.pickSkinFile();
+			if (!f) return;
+			setEditTextureUrl(f.dataUrl);
+			setEditFilePath(f.filePath);
+			setEditHistoryRawUrl(undefined);
+			const name = f.fileName.replace(/\.png$/i, "");
+			const newItem: SkinItem = {
+				id: `skin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+				name, model: editModel, url: f.dataUrl, filePath: f.filePath, source: "file", addedAt: Date.now()
+			};
+			persistGallery([newItem, ...gallery.filter(x => x.url !== newItem.url)].slice(0, 24));
+			setEditSourceItem(newItem);
+		} catch (e: any) {
+			onError(e?.message || t("skins.pickFailed"));
+		}
+	}
+
+	async function handleSaveEdit() {
+		if (editSaving) return;
+		setEditSaving(true);
+		try {
+			if (editSourceItem && editSourceItem.source === "file") {
+				persistGallery(gallery.map(x => x.id === editSourceItem.id ? { ...x, model: editModel, url: editTextureUrl, filePath: editFilePath } : x));
+			}
+
+			if (!active || !online) {
+				setEditOpen(false);
+				onNotify(t("skins.savedLocal"));
+				return;
+			}
+
+			const currentModel = skin?.model || "classic";
+			const skinChanged =
+				Boolean(editFilePath) ||
+				editTextureUrl !== currentUrl ||
+				editModel !== currentModel;
+
+			if (skinChanged) {
+				if (editHistoryRawUrl && active.provider === "msa") {
+					const r = await window.launcher.equipAccountHistorySkin({
+						accountId: active.id,
+						url: editHistoryRawUrl,
+						model: editModel
+					});
+					if (!r.ok) {
+						onError(r.message);
+						return;
+					}
+				} else {
+					const src = await resolveUploadSource(editTextureUrl, editFilePath, editSourceItem?.name || previewName);
+					const r = await window.launcher.uploadAccountSkin({
+						accountId: active.id,
+						filePath: src.filePath,
+						dataUrl: src.dataUrl,
+						model: editModel
+					});
+					if (!r.ok) {
+						onError(r.message);
+						if (r.openWebRequired) {
+							await window.launcher.openElySkinsPortal(active.provider === "msa" ? "https://www.minecraft.net/profile/skin" : "https://ely.by/skins");
+						}
+						return;
+					}
+				}
+			}
+
+			const initialCapeId = activeCape?.id ?? null;
+			if (active.provider === "msa" && editCapeId !== initialCapeId) {
+				const cr = await window.launcher.setAccountCape({ accountId: active.id, capeId: editCapeId });
+				if (!cr.ok) {
+					onError(cr.message);
+					return;
+				}
+			}
+
+			await refreshSkin(true);
+			setEditOpen(false);
+			onNotify(t("skins.savedOnline"));
+		} catch (e: any) {
+			onError(e?.message || t("skins.uploadFailed"));
+		} finally {
+			setEditSaving(false);
 		}
 	}
 
@@ -666,7 +937,7 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 		a.href = it.url; a.download = `${it.name}.png`; a.click();
 	}
 
-	const secHead = (key: "saved" | "defaults", title: string, count: number) => (
+	const secHead = (key: "history" | "saved" | "defaults", title: string, count: number) => (
 		<button type="button" className="sls-sec-head" onClick={() => setOpenSecs(s => ({ ...s, [key]: !s[key] }))} aria-expanded={openSecs[key]}>
 			{openSecs[key] ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
 			<span>{title}</span><small>{count}</small>
@@ -691,20 +962,24 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 
 			<div className="sls-body">
 				<div className="sls-left">
+					<div className="sls-player-name">{previewName}</div>
 					<div className="sls-stage">
-						<SkinViewer url={previewUrl} model={previewModel} />
+						<SkinViewer url={previewUrl} capeUrl={previewCapeUrl} model={previewModel} />
 					</div>
 					<div className="sls-hint"><MoveHorizontal size={14} /><span>{t("skins.dragHint")}</span></div>
 					<div className="sls-left-actions">
-						<button type="button" className="sls-edit" onClick={() => setStudioOpen(true)}>
+						<button type="button" className="sls-edit" onClick={() => openEditModal()}>
 							<Pencil size={14} />{t("skins.edit")}
+						</button>
+						<button type="button" className="ghost-btn sls-studio-btn" title={t("skins.openStudio")} onClick={() => setStudioOpen(true)}>
+							<Sparkles size={14} />
 						</button>
 						{selectedItem && !isWorn(selectedItem) && (
 							<button
 								type="button" className="sls-use"
 								disabled={applyingId === selectedItem.id || !online}
 								title={online ? undefined : t("skins.requiresOnline")}
-								onClick={() => void applyItem(selectedItem)}
+								onClick={() => void (selectedItem.source === "history" ? applyHistoryItem(selectedItem) : applyItem(selectedItem))}
 							>
 								{applyingId === selectedItem.id ? <span className="spinner-sm" /> : <Check size={14} />}
 								{t("skins.use")}
@@ -734,7 +1009,7 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 				<div className="sls-right">
 					{(q ? visibleSaved.length > 0 : savedItems.length > 0) && (
 						<div className="sls-sec">
-							{secHead("saved", t("skins.savedSection"), visibleSaved.length)}
+							{secHead("saved", t("skins.savedSection"), savedItems.length)}
 							{(openSecs.saved || q) && (
 								<div className="sls-grid">
 									{visibleSaved.map(it => (
@@ -742,6 +1017,7 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 											key={it.id} item={it} worn={isWorn(it)} selected={selectedId === it.id}
 											applying={applyingId === it.id} canApply={online && it.source !== "entry"}
 											onPick={() => setSelectedId(it.id)} onApply={() => void applyItem(it)}
+											onEdit={() => openEditModal(it)}
 											onDelete={it.source === "entry" ? undefined : () => removeItem(it.id)}
 											onDownload={() => downloadItem(it)}
 										/>
@@ -750,6 +1026,27 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 							)}
 						</div>
 					)}
+
+					{(q ? visibleHistory.length > 0 : historyItems.length > 0) && (
+						<div className="sls-sec">
+							{secHead("history", t("skins.historySection"), historyItems.length)}
+							{(openSecs.history || q) && (
+								<div className="sls-grid">
+									{visibleHistory.map(it => (
+										<SkinTile
+											key={it.id} item={it} worn={Boolean(it.isActive)} selected={selectedId === it.id}
+											applying={applyingId === it.id} canApply={active?.provider === "msa" && !it.isActive}
+											onPick={() => setSelectedId(it.id)}
+											onApply={() => void applyHistoryItem(it)}
+											onEdit={() => openEditModal(it)}
+											onDownload={() => downloadItem(it)}
+										/>
+									))}
+								</div>
+							)}
+						</div>
+					)}
+
 					{visibleDefaults.length > 0 && (
 						<div className="sls-sec">
 							{secHead("defaults", t("skins.defaultSection"), visibleDefaults.length)}
@@ -760,6 +1057,7 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 											key={it.id} item={it} worn={isWorn(it)} selected={selectedId === it.id}
 											applying={applyingId === it.id} canApply={online}
 											onPick={() => setSelectedId(it.id)} onApply={() => void applyItem(it)}
+											onEdit={() => openEditModal(it)}
 											onDownload={() => downloadItem(it)}
 										/>
 									))}
@@ -767,21 +1065,132 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 							)}
 						</div>
 					)}
-					{q && visibleSaved.length === 0 && visibleDefaults.length === 0 && (
+
+					{q && visibleHistory.length === 0 && visibleSaved.length === 0 && visibleDefaults.length === 0 && (
 						<div className="sls-empty"><Search size={22} /><span>{t("skins.nothingFound")}</span></div>
 					)}
 				</div>
 			</div>
 
-			{studioOpen && (
+			{editOpen && createPortal(
+				<div className="sls-edit-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !editSaving) setEditOpen(false); }}>
+					<div className="sls-edit-modal" role="dialog" aria-modal="true" aria-label={t("skins.editTitle")} onClick={e => e.stopPropagation()}>
+						<div className="sls-edit-head">
+							<b>{t("skins.editTitle")}</b>
+							<button type="button" className="icon-btn" disabled={editSaving} onClick={() => setEditOpen(false)} title={t("common.close")}>
+								<X size={16} />
+							</button>
+						</div>
+
+						<div className="sls-edit-body">
+							<div className="sls-edit-left">
+								<div className="sls-edit-stage">
+									<SkinViewer url={editTextureUrl} capeUrl={editCapeUrl} model={editModel} />
+								</div>
+								<div className="sls-hint"><MoveHorizontal size={14} /><span>{t("skins.dragHint")}</span></div>
+							</div>
+
+							<div className="sls-edit-right">
+								<div className="sls-edit-group">
+									<span className="sls-edit-label">{t("skins.texture")}</span>
+									<button type="button" className="ghost-btn sls-replace-btn" disabled={editSaving} onClick={() => void handleReplaceTexture()}>
+										<Upload size={14} />
+										{t("skins.replaceTexture")}
+									</button>
+								</div>
+
+								<div className="sls-edit-group">
+									<span className="sls-edit-label">{t("skins.armStyle")}</span>
+									<div className="sls-arm-row">
+										<button
+											type="button"
+											className={`sls-arm-opt ${editModel === "classic" ? "active" : ""}`}
+											disabled={editSaving}
+											onClick={() => setEditModel("classic")}
+										>
+											<span className="sls-radio" />
+											<span>{t("skins.armWide")}</span>
+										</button>
+										<button
+											type="button"
+											className={`sls-arm-opt ${editModel === "slim" ? "active" : ""}`}
+											disabled={editSaving}
+											onClick={() => setEditModel("slim")}
+										>
+											<span className="sls-radio" />
+											<span>{t("skins.armSlim")}</span>
+										</button>
+									</div>
+								</div>
+
+								<div className="sls-edit-group">
+									<div className="sls-edit-label-row">
+										<span className="sls-edit-label">{t("skins.capeLabel")}</span>
+										{active?.provider === "ely" && (
+											<button
+												type="button"
+												className="text-btn"
+												onClick={() => void window.launcher.openElySkinsPortal("https://ely.by/skins")}
+											>
+												{t("skins.elyPortal")}
+											</button>
+										)}
+									</div>
+									<div className="sls-cape-grid">
+										<button
+											type="button"
+											className={`sls-cape-opt none ${editCapeId === null ? "active" : ""}`}
+											disabled={editSaving || active?.provider === "ely"}
+											onClick={() => setEditCapeId(null)}
+										>
+											<X size={16} />
+											<span>{t("skins.capeNone")}</span>
+										</button>
+										{capesList.map(cape => {
+											const cUrl = cape.dataUrl || cape.url;
+											const isSel = editCapeId === cape.id;
+											return (
+												<button
+													key={cape.id}
+													type="button"
+													className={`sls-cape-opt ${isSel ? "active" : ""}`}
+													disabled={editSaving}
+													title={cape.alias}
+													onClick={() => setEditCapeId(cape.id)}
+												>
+													{cUrl ? <CapeThumb url={cUrl} className="sls-cape-opt-canvas" /> : <span>{cape.alias}</span>}
+												</button>
+											);
+										})}
+									</div>
+								</div>
+							</div>
+						</div>
+
+						<div className="sls-edit-foot">
+							<button type="button" className="ghost-btn" disabled={editSaving} onClick={() => setEditOpen(false)}>
+								<X size={14} />{t("common.cancel")}
+							</button>
+							<button type="button" className="primary" disabled={editSaving} onClick={() => void handleSaveEdit()}>
+								{editSaving ? <span className="spinner-sm" /> : <Save size={14} />}
+								{editSaving ? t("common.saving") : t("skins.saveSkin")}
+							</button>
+						</div>
+					</div>
+				</div>,
+				document.body
+			)}
+
+			{studioOpen && createPortal(
 				<div className="sls-studio-backdrop" onClick={e => { if (e.target === e.currentTarget) setStudioOpen(false); }}>
 					<div className="sls-studio">
 						<button type="button" className="icon-btn sls-studio-close" onClick={() => setStudioOpen(false)}><X size={17} /></button>
 						<Suspense fallback={<div className="empty compact" style={{ minHeight: 340 }}><div className="spinner" /></div>}>
-							<Skin3DPreview skinUrl={previewUrl} model={previewModel} username={previewName} onNotify={onNotify} />
+							<Skin3DPreview skinUrl={previewUrl} capeUrl={previewCapeUrl} model={previewModel} username={previewName} onNotify={onNotify} />
 						</Suspense>
 					</div>
-				</div>
+				</div>,
+				document.body
 			)}
 		</section>
 	);

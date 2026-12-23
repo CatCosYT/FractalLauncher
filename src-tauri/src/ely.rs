@@ -14,7 +14,6 @@ use axum::routing::{any, get};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::Utc;
-use keyring::Entry;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use rand::rngs::OsRng;
 use reqwest::multipart::{Form, Part};
@@ -34,7 +33,10 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;
 
-use crate::utils::{AppError, HashAlgo, download_file, hash_file_sync, request_json, request_text};
+use crate::utils::{
+	AppError, HashAlgo, download_file, hash_file_sync, keyring_delete_json, keyring_read_json,
+	keyring_save_json, request_json, request_text,
+};
 
 const ELY_AUTHSERVER: &str = "https://authserver.ely.by";
 const ELY_SKINSYSTEM: &str = "https://skinsystem.ely.by";
@@ -157,13 +159,8 @@ fn get_or_create_client_token(data_dir: &Path) -> String {
 	created
 }
 
-fn keyring_entry() -> Option<Entry> {
-	Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()
-}
-
 pub fn read_ely_account() -> Option<ElyAccount> {
-	let raw = keyring_entry()?.get_password().ok()?;
-	let parsed: ElyAccount = serde_json::from_str(&raw).ok()?;
+	let parsed: ElyAccount = keyring_read_json(KEYRING_SERVICE, KEYRING_USER)?;
 	if parsed.access_token.is_empty() || parsed.uuid.is_empty() || parsed.username.is_empty() {
 		return None;
 	}
@@ -171,15 +168,11 @@ pub fn read_ely_account() -> Option<ElyAccount> {
 }
 
 pub fn save_ely_account(account: &ElyAccount) -> Result<(), String> {
-	let json = serde_json::to_string(account).map_err(|e| e.to_string())?;
-	let entry = Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())?;
-	entry.set_password(&json).map_err(|e| e.to_string())
+	keyring_save_json(KEYRING_SERVICE, KEYRING_USER, account)
 }
 
 pub fn delete_ely_account() {
-	if let Some(entry) = keyring_entry() {
-		let _ = entry.delete_credential();
-	}
+	keyring_delete_json(KEYRING_SERVICE, KEYRING_USER);
 }
 
 pub fn get_ely_state() -> ElyState {
@@ -565,6 +558,11 @@ async fn fetch_skin_and_cape(
 		}
 	}
 
+	let ts = SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.unwrap_or_default()
+		.as_millis();
+
 	let mut skin_buf: Option<Vec<u8>> = None;
 	if !tex_skin_url.is_empty() {
 		let https_var = tex_skin_url.replacen("http://", "https://", 1);
@@ -575,10 +573,6 @@ async fn fetch_skin_and_cape(
 	}
 
 	if skin_buf.is_none() {
-		let ts = SystemTime::now()
-			.duration_since(UNIX_EPOCH)
-			.unwrap_or_default()
-			.as_millis();
 		for url in [
 			format!("{ELY_SKINSYSTEM}/skins/{enc}.png?t={ts}"),
 			format!("{ELY_SKINSYSTEM}/skins/{enc}?t={ts}"),
@@ -597,6 +591,19 @@ async fn fetch_skin_and_cape(
 		cape_buf = fetch_png_bytes(http, &https_var).await;
 		if cape_buf.is_none() && https_var != tex_cape_url {
 			cape_buf = fetch_png_bytes(http, &tex_cape_url).await;
+		}
+	}
+
+	if cape_buf.is_none() {
+		for url in [
+			format!("{ELY_SKINSYSTEM}/cloaks/{enc}.png?t={ts}"),
+			format!("{ELY_SKINSYSTEM}/cloaks/{enc}?t={ts}"),
+			format!("http://skinsystem.ely.by/cloaks/{enc}.png?t={ts}"),
+		] {
+			if let Some(bytes) = fetch_png_bytes(http, &url).await {
+				cape_buf = Some(bytes);
+				break;
+			}
 		}
 	}
 
@@ -694,6 +701,7 @@ pub async fn default_skin_data_url_with_dir(
 	Some(data_url)
 }
 
+#[allow(dead_code)]
 pub async fn default_skin_data_url(http: &Client, model: &str) -> Option<String> {
 	default_skin_data_url_with_dir(http, model, None).await
 }
@@ -725,9 +733,9 @@ pub async fn get_ely_skin_info_with_dir(
 	let (mut skin_buf, mut cape_buf, mut detected_model) =
 		fetch_skin_and_cape(http, clean).await;
 
-	if skin_buf.is_none() {
+	if skin_buf.is_none() || cape_buf.is_none() {
 		let (m_skin, m_cape, m_model) = fetch_mojang_skin_and_cape(http, clean).await;
-		if m_skin.is_some() {
+		if skin_buf.is_none() && m_skin.is_some() {
 			skin_buf = m_skin;
 			detected_model = m_model;
 		}
@@ -1483,9 +1491,9 @@ async fn proxy_profile_handler(
 		}
 	}
 
-	if skin_buf.is_none() && !profile_name.is_empty() {
+	if (skin_buf.is_none() || cape_buf.is_none()) && !profile_name.is_empty() {
 		let (s, c, m) = fetch_skin_and_cape(&st.http, &profile_name).await;
-		if s.is_some() {
+		if skin_buf.is_none() && s.is_some() {
 			skin_buf = s;
 			if let Some(dm) = m {
 				model = dm;
