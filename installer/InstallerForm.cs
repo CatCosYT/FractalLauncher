@@ -301,7 +301,6 @@ public sealed class InstallerForm : Form
 
     private void SendInitState()
     {
-        lang = L10n.Lang,
         var regDir = ReadInstallLocationFromRegistry();
         var regVer = ReadDisplayVersionFromRegistry();
         var candidateDir = !string.IsNullOrWhiteSpace(regDir) ? regDir : _installDirDefault;
@@ -347,6 +346,7 @@ public sealed class InstallerForm : Form
             requiredMb,
             freeMb,
             desktopShortcut,
+            lang = L10n.Lang,
             startMenuShortcut
         });
     }
@@ -629,11 +629,11 @@ public sealed class InstallerForm : Form
         try
         {
             Log.Info($"Удаление: target={_uninstallTargetDir}, removeUserData={removeUserData}");
-            SendToUi(new { type = "progress", percent = 15, L10n.T("be.uninstClose") });
+            SendToUi(new { type = "progress", percent = 15, message = L10n.T("be.uninstClose") });
             KillRunningLauncher();
             await Task.Delay(250);
 
-            SendToUi(new { type = "progress", percent = 45, L10n.T("be.uninstShortcuts") });
+            SendToUi(new { type = "progress", percent = 45, message = L10n.T("be.uninstShortcuts") });
             var metaPath = Path.Combine(_uninstallTargetDir, ".install-meta.json");
             if (File.Exists(metaPath))
             {
@@ -666,7 +666,7 @@ public sealed class InstallerForm : Form
 
             try { Registry.CurrentUser.DeleteSubKeyTree(UninstallRegPath, false); } catch { }
 
-            SendToUi(new { type = "progress", percent = 70, L10n.T("be.uninstFiles") });
+            SendToUi(new { type = "progress", percent = 70, message = L10n.T("be.uninstFiles") });
             if (IsSafeUninstallDir(_uninstallTargetDir) && Directory.Exists(_uninstallTargetDir))
             {
                 using (Log.Stage("Удаление папки установки"))
@@ -675,7 +675,7 @@ public sealed class InstallerForm : Form
 
             if (removeUserData)
             {
-                SendToUi(new { type = "progress", percent = 90, L10n.T("be.uninstData") });
+                SendToUi(new { type = "progress", percent = 90, message = L10n.T("be.uninstData") });
                 if (Directory.Exists(DefaultDataDir))
                 {
                     using (Log.Stage("Удаление пользовательских данных"))
@@ -685,7 +685,7 @@ public sealed class InstallerForm : Form
 
             await Task.Delay(180);
             Log.Info($"Удаление завершено за {totalSw.ElapsedMilliseconds} ms");
-            SendToUi(new { type = "done", action = "uninstall", L10n.T("be.uninstDone") });
+            SendToUi(new { type = "done", action = "uninstall", message = L10n.T("be.uninstDone") });
         }
         catch (Exception ex)
         {
