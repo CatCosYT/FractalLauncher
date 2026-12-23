@@ -10,15 +10,19 @@ internal static class Log
 
     public static readonly string FilePath =
         Path.Combine(Path.GetTempPath(), "FractalLauncher-Setup.log");
+
     public static void Init()
     {
         try
         {
             var fi = new FileInfo(FilePath);
+
             if (fi.Exists && fi.Length > 2 * 1024 * 1024)
                 File.Move(FilePath, FilePath + ".old", overwrite: true);
         }
-        catch { }
+        catch
+        {
+        }
     }
 
     public static void Info(string message) => Write("INFO ", message);
@@ -35,6 +39,7 @@ internal static class Log
             var line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} " +
                        $"[+{Environment.TickCount64 - StartMs,7} ms] " +
                        $"[{level}] [t{Environment.CurrentManagedThreadId}] {message}{Environment.NewLine}";
+
             lock (Gate)
                 File.AppendAllText(FilePath, line, Encoding.UTF8);
         }

@@ -33,6 +33,6 @@ package-lock.json
 project_dump.txt
 tsconfig.tsbuildinfo
 installer/installer.zip
-release/FractalLauncher-v0.5.3-alpha-Setup.exe
+release/*
 installer/payload-meta.json
 src-tauri/Cargo.lock

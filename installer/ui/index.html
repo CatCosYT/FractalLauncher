@@ -182,7 +182,7 @@
         <polygon points="60,35 82,47 82,73 60,85 38,73 38,47" fill="#fff"/>
       </svg>
       <span>Fractal Launcher</span>
-      <span class="ver" id="verText">0.4.1</span>
+      <span class="ver" id="verText"></span>
     </div>
     <div class="title-right" onmousedown="event.stopPropagation()">
       <div class="dots" id="dots">
@@ -366,12 +366,38 @@
     </section>
   </div>
 </div>
-
+<script id="i18n-data" type="application/json">{{i18n.json}}</script>
 <script>
   const send = (obj) => window.chrome?.webview?.postMessage(obj);
   const $ = (id) => document.getElementById(id);
-  const I18N = JSON.parse('{{i18n.json}}');
-  const T = (k) => I18N[k] || k;
+
+  let I18N = {};
+  try {
+    const raw = document.getElementById("i18n-data")?.textContent?.trim() || "";
+    if (raw.startsWith("{")) I18N = JSON.parse(raw);
+  } catch {
+    I18N = {};
+  }
+
+  const mergeI18n = (dict) => {
+    if (!dict || typeof dict !== "object") return;
+    for (const [k, v] of Object.entries(dict)) {
+      I18N[k] = v;
+    }
+  };
+
+  const T = (k) => {
+    if (!k) return "";
+    if (Object.prototype.hasOwnProperty.call(I18N, k)) return I18N[k];
+    const lower = k.toLowerCase();
+    for (const key in I18N) {
+      if (Object.prototype.hasOwnProperty.call(I18N, key) && key.toLowerCase() === lower) {
+        return I18N[key];
+      }
+    }
+    return k;
+  };
+
   const fmt = (k, v) => T(k).replace(/\{(\w+)\}/g, (m, x) => (v && x in v ? v[x] : m));
   const dirInput = $("dirInput");
 
@@ -517,24 +543,25 @@
     if (!m) return;
 
     if (m.type === "init") {
+      mergeI18n(m.l10n);
       appMode = m.mode;
       isInstalled = Boolean(m.isInstalled);
       setupVersion = m.version || "";
       installedVersion = m.installedVersion || null;
-      $("verText").textContent = m.version;
+      $("verText").textContent = m.version || "";
       dirInput.value = m.installDir || "";
       defaultExistingDir = m.installDir || "";
       installedPath = m.installDir || "";
       $("uninstSub").textContent = m.installDir || "—";
       $("dataDirText").textContent = m.dataDir || "AppData";
+      $("chkDesktop").checked = m.desktopShortcut !== false;
+      $("chkStartMenu").checked = m.startMenuShortcut !== false;
       updateDisk(m.requiredMb, m.freeMb);
 
       if (m.autoUpdate) {
         autoUpdateMode = true;
         updateMode = true;
         repairMode = false;
-        $("chkDesktop").checked = m.desktopShortcut !== false;
-        $("chkStartMenu").checked = m.startMenuShortcut !== false;
         $("chkLaunch").checked = true;
         startInstall();
         return;

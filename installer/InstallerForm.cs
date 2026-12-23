@@ -13,7 +13,9 @@ public sealed class InstallerForm : Form
 {
     private const int WM_NCLBUTTONDOWN = 0xA1;
     private const int HTCAPTION = 0x2;
-    private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\FractalLauncher";
+
+    private const string UninstallRegPath =
+        @"Software\Microsoft\Windows\CurrentVersion\Uninstall\FractalLauncher";
 
     private static readonly string DefaultDataDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -24,7 +26,6 @@ public sealed class InstallerForm : Form
     private static readonly string WebViewDataRoot =
         Path.Combine(Path.GetTempPath(), "FractalLauncherSetupWebView2");
 
-    // Остатки старых версий на Electron, чтобы не засорять папку после обновления на Tauri
     private static readonly string[] LegacyElectronEntries =
     [
         "locales",
@@ -49,12 +50,23 @@ public sealed class InstallerForm : Form
 
     [DllImport("user32.dll")]
     private static extern bool ReleaseCapture();
+
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
+
     [DllImport("user32.dll")]
     private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
+
     [DllImport("gdi32.dll")]
-    private static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int widthEllipse, int heightEllipse);
+    private static extern IntPtr CreateRoundRectRgn(
+        int left,
+        int top,
+        int right,
+        int bottom,
+        int widthEllipse,
+        int heightEllipse
+    );
+
     [DllImport("gdi32.dll")]
     private static extern bool DeleteObject(IntPtr hObject);
 
@@ -62,6 +74,7 @@ public sealed class InstallerForm : Form
     private readonly bool _autoUpdate;
     private readonly string _installDirDefault;
     private readonly string _appVersion;
+
     private string _uninstallTargetDir;
     private WebView2? _webView;
     private string? _webViewUserDataDir;
@@ -89,6 +102,7 @@ public sealed class InstallerForm : Form
         {
             Log.Error("Не удалось оценить размер payload", ex);
         }
+
         return 40;
     });
 
@@ -96,36 +110,47 @@ public sealed class InstallerForm : Form
     {
         _isUninstall = isUninstall;
         _autoUpdate = autoUpdate && !isUninstall;
+
         _installDirDefault = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "FractalLauncher"
         );
+
         _uninstallTargetDir = !string.IsNullOrWhiteSpace(targetDir)
             ? targetDir
             : ReadInstallLocationFromRegistry() ?? _installDirDefault;
 
         var infoVer = Assembly.GetExecutingAssembly()
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        _appVersion = string.IsNullOrWhiteSpace(infoVer) ? "0.6.0" : infoVer.Split('+')[0];
+
+        _appVersion = string.IsNullOrWhiteSpace(infoVer)
+            ? "0.6.0"
+            : infoVer.Split('+')[0];
 
         Log.Info($"InstallerForm: mode={(isUninstall ? "uninstall" : "install")}, version={_appVersion}, uninstallTarget={_uninstallTargetDir}");
 
-        Text = _isUninstall ? "Удаление Fractal Launcher"
-             : _autoUpdate ? "Обновление Fractal Launcher"
-             : "Установка Fractal Launcher";
+        Text = L10n.T(_isUninstall
+            ? "window.uninstall"
+            : _autoUpdate
+                ? "window.update"
+                : "window.install");
+
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(560, 420);
         BackColor = Color.FromArgb(8, 10, 19);
+
         try
         {
             if (!string.IsNullOrEmpty(Environment.ProcessPath))
                 Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath);
         }
-        catch { }
+        catch
+        {
+        }
 
         Shown += async (_, _) => await InitWebViewAsync();
-        
+
         FormClosed += (_, _) =>
         {
             CleanupTempSelfIfNeeded();
@@ -147,10 +172,14 @@ public sealed class InstallerForm : Form
 
     private void ApplyWindowRounding()
     {
-        if (!IsHandleCreated || Width <= 0 || Height <= 0) return;
+        if (!IsHandleCreated || Width <= 0 || Height <= 0)
+            return;
+
         var scale = DeviceDpi / 96.0;
         var diameter = Math.Max(20, (int)Math.Round(32 * scale));
+
         ApplyRoundRgn(Handle, Width, Height, diameter);
+
         if (_webView != null && _webView.IsHandleCreated)
         {
             ApplyRoundRgn(_webView.Handle, _webView.Width, _webView.Height, diameter);
@@ -159,8 +188,11 @@ public sealed class InstallerForm : Form
 
     private static void ApplyRoundRgn(IntPtr hwnd, int w, int h, int diameter)
     {
-        if (hwnd == IntPtr.Zero || w <= 0 || h <= 0) return;
+        if (hwnd == IntPtr.Zero || w <= 0 || h <= 0)
+            return;
+
         var rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter);
+
         if (rgn != IntPtr.Zero && SetWindowRgn(hwnd, rgn, true) == 0)
         {
             DeleteObject(rgn);
@@ -180,14 +212,17 @@ public sealed class InstallerForm : Form
             BackColor = Color.FromArgb(8, 10, 19),
             Font = new Font("Segoe UI", 10f)
         };
+
         Controls.Add(loading);
 
         try
         {
             CleanupStaleWebViewDirs();
+
             _webViewUserDataDir = Path.Combine(WebViewDataRoot, Environment.ProcessId.ToString());
 
             CoreWebView2Environment env;
+
             using (Log.Stage("WebView2: CoreWebView2Environment.CreateAsync"))
                 env = await CoreWebView2Environment.CreateAsync(null, _webViewUserDataDir);
 
@@ -196,6 +231,7 @@ public sealed class InstallerForm : Form
                 Dock = DockStyle.Fill,
                 DefaultBackgroundColor = Color.FromArgb(8, 10, 19)
             };
+
             _webView.SizeChanged += (_, _) => ApplyWindowRounding();
             Controls.Add(_webView);
 
@@ -208,26 +244,32 @@ public sealed class InstallerForm : Form
             _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
             _webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
             _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+
             _webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
 
             var html = L10n.FillHtml(ReadEmbeddedText("ui.index.html"));
-            _webView.NavigateToString(html);
-            ApplyWindowRounding();
+
             _webView.CoreWebView2.NavigationCompleted += (_, _) =>
             {
                 Log.Info("WebView2: навигация завершена, UI готов");
                 SendInitState();
             };
+
+            _webView.NavigateToString(html);
+
+            ApplyWindowRounding();
         }
         catch (Exception ex)
         {
             Log.Error("Не удалось инициализировать WebView2", ex);
+
             MessageBox.Show(
                 L10n.F("webview.fail", ("msg", ex.Message)),
                 "FractalLauncher",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error
             );
+
             Close();
         }
     }
@@ -236,13 +278,18 @@ public sealed class InstallerForm : Form
     {
         try
         {
-            if (!Directory.Exists(WebViewDataRoot)) return;
+            if (!Directory.Exists(WebViewDataRoot))
+                return;
+
             foreach (var dir in Directory.GetDirectories(WebViewDataRoot))
             {
                 var name = Path.GetFileName(dir);
-                if (!int.TryParse(name, out var pid) || pid == Environment.ProcessId) continue;
+
+                if (!int.TryParse(name, out var pid) || pid == Environment.ProcessId)
+                    continue;
 
                 bool alive;
+
                 try
                 {
                     using var _ = Process.GetProcessById(pid);
@@ -260,11 +307,15 @@ public sealed class InstallerForm : Form
                         Directory.Delete(dir, true);
                         Log.Info($"Удалена старая папка WebView2 (PID {pid})");
                     }
-                    catch { }
+                    catch
+                    {
+                    }
                 }
             }
         }
-        catch { }
+        catch
+        {
+        }
     }
 
     private void CleanupWebViewUserData()
@@ -272,30 +323,41 @@ public sealed class InstallerForm : Form
         try
         {
             _webView?.Dispose();
+
             if (_webViewUserDataDir != null && Directory.Exists(_webViewUserDataDir))
                 Directory.Delete(_webViewUserDataDir, true);
         }
         catch (Exception ex)
         {
-        Log.Info($"Папка WebView2 не удалена сразу (не критично): {ex.Message}");
+            Log.Info($"Папка WebView2 не удалена сразу (не критично): {ex.Message}");
         }
     }
+
     private static (bool desktop, bool startMenu) ReadShortcutPrefs(string installDir)
     {
         try
         {
             var metaPath = Path.Combine(installDir, ".install-meta.json");
+
             if (File.Exists(metaPath))
             {
                 using var doc = JsonDocument.Parse(File.ReadAllText(metaPath));
+
                 static bool Has(JsonElement root, string name) =>
                     root.TryGetProperty(name, out var v) &&
                     v.ValueKind == JsonValueKind.String &&
                     !string.IsNullOrWhiteSpace(v.GetString());
-                return (Has(doc.RootElement, "desktopLnk"), Has(doc.RootElement, "startMenuLnk"));
+
+                return (
+                    Has(doc.RootElement, "desktopLnk"),
+                    Has(doc.RootElement, "startMenuLnk")
+                );
             }
         }
-        catch { }
+        catch
+        {
+        }
+
         return (true, true);
     }
 
@@ -303,7 +365,11 @@ public sealed class InstallerForm : Form
     {
         var regDir = ReadInstallLocationFromRegistry();
         var regVer = ReadDisplayVersionFromRegistry();
-        var candidateDir = !string.IsNullOrWhiteSpace(regDir) ? regDir : _installDirDefault;
+
+        var candidateDir = !string.IsNullOrWhiteSpace(regDir)
+            ? regDir
+            : _installDirDefault;
+
         var isInstalled = File.Exists(Path.Combine(candidateDir, "FractalLauncher.exe"));
 
         if (isInstalled && !_isUninstall && !_autoUpdate)
@@ -312,12 +378,14 @@ public sealed class InstallerForm : Form
         }
 
         string pathToCheck;
+
         if (_autoUpdate)
         {
             if (string.IsNullOrWhiteSpace(_uninstallTargetDir) || !Directory.Exists(_uninstallTargetDir))
             {
                 _uninstallTargetDir = isInstalled ? candidateDir : _installDirDefault;
             }
+
             pathToCheck = _uninstallTargetDir;
             isInstalled = File.Exists(Path.Combine(pathToCheck, "FractalLauncher.exe"));
         }
@@ -325,7 +393,9 @@ public sealed class InstallerForm : Form
         {
             pathToCheck = _isUninstall
                 ? _uninstallTargetDir
-                : (isInstalled ? candidateDir : _installDirDefault);
+                : isInstalled
+                    ? candidateDir
+                    : _installDirDefault;
         }
 
         var (requiredMb, freeMb) = GetDiskStats(pathToCheck);
@@ -347,10 +417,10 @@ public sealed class InstallerForm : Form
             freeMb,
             desktopShortcut,
             lang = L10n.Lang,
-            startMenuShortcut
+            startMenuShortcut,
+            l10n = L10n.GetTable()
         });
     }
-    
 
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
@@ -358,6 +428,7 @@ public sealed class InstallerForm : Form
         {
             using var doc = JsonDocument.Parse(e.WebMessageAsJson);
             var root = doc.RootElement;
+
             var type = root.GetProperty("type").GetString();
             Log.Info($"UI message: {type}");
 
@@ -370,15 +441,22 @@ public sealed class InstallerForm : Form
                         SendMessage(Handle, WM_NCLBUTTONDOWN, HTCAPTION, 0);
                     }
                     break;
+
                 case "minimize":
                     WindowState = FormWindowState.Minimized;
                     break;
+
                 case "close":
-                    if (!_busy) Close();
+                    if (!_busy)
+                        Close();
                     break;
+
                 case "browse":
                 {
-                    var current = root.TryGetProperty("current", out var c) ? c.GetString() : _installDirDefault;
+                    var current = root.TryGetProperty("current", out var c)
+                        ? c.GetString()
+                        : _installDirDefault;
+
                     using var dlg = new FolderBrowserDialog
                     {
                         Description = L10n.T("browse.title"),
@@ -388,43 +466,94 @@ public sealed class InstallerForm : Form
                             ? current
                             : _installDirDefault
                     };
+
                     if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
                     {
                         var chosen = dlg.SelectedPath;
+
                         if (!chosen.EndsWith("FractalLauncher", StringComparison.OrdinalIgnoreCase))
                         {
                             chosen = Path.Combine(chosen, "FractalLauncher");
                         }
+
                         var (requiredMb, freeMb) = GetDiskStats(chosen);
+
                         Log.Info($"Папка выбрана: {chosen}");
-                        SendToUi(new { type = "dirPicked", installDir = chosen, requiredMb, freeMb });
+
+                        SendToUi(new
+                        {
+                            type = "dirPicked",
+                            installDir = chosen,
+                            requiredMb,
+                            freeMb
+                        });
                     }
+
                     break;
                 }
+
                 case "checkDir":
                 {
-                    var dir = root.TryGetProperty("installDir", out var d) ? d.GetString() ?? _installDirDefault : _installDirDefault;
+                    var dir = root.TryGetProperty("installDir", out var d)
+                        ? d.GetString() ?? _installDirDefault
+                        : _installDirDefault;
+
                     var (requiredMb, freeMb) = GetDiskStats(dir);
-                    SendToUi(new { type = "diskInfo", requiredMb, freeMb });
+
+                    SendToUi(new
+                    {
+                        type = "diskInfo",
+                        requiredMb,
+                        freeMb
+                    });
+
                     break;
                 }
+
                 case "startInstall":
                 {
-                    if (_busy) return;
+                    if (_busy)
+                        return;
+
                     var installDir = root.GetProperty("installDir").GetString() ?? _installDirDefault;
-                    var desktopShortcut = !root.TryGetProperty("desktopShortcut", out var ds) || ds.GetBoolean();
-                    var startMenuShortcut = !root.TryGetProperty("startMenuShortcut", out var sm) || sm.GetBoolean();
-                    var isRepair = root.TryGetProperty("isRepair", out var rp) && rp.GetBoolean();
-                    var isUpdate = root.TryGetProperty("isUpdate", out var up) && up.GetBoolean();
-                    _ = Task.Run(() => RunInstallAsync(installDir, desktopShortcut, startMenuShortcut, isRepair, isUpdate));
+
+                    var desktopShortcut =
+                        !root.TryGetProperty("desktopShortcut", out var ds) || ds.GetBoolean();
+
+                    var startMenuShortcut =
+                        !root.TryGetProperty("startMenuShortcut", out var sm) || sm.GetBoolean();
+
+                    var isRepair =
+                        root.TryGetProperty("isRepair", out var rp) && rp.GetBoolean();
+
+                    var isUpdate =
+                        root.TryGetProperty("isUpdate", out var up) && up.GetBoolean();
+
+                    _ = Task.Run(() => RunInstallAsync(
+                        installDir,
+                        desktopShortcut,
+                        startMenuShortcut,
+                        isRepair,
+                        isUpdate
+                    ));
+
                     break;
                 }
+
                 case "launch":
                 {
-                    var installDir = root.TryGetProperty("installDir", out var d) ? d.GetString() : _installDirDefault;
-                    var resolvedDir = string.IsNullOrWhiteSpace(installDir) ? _installDirDefault : installDir;
+                    var installDir = root.TryGetProperty("installDir", out var d)
+                        ? d.GetString()
+                        : _installDirDefault;
+
+                    var resolvedDir = string.IsNullOrWhiteSpace(installDir)
+                        ? _installDirDefault
+                        : installDir;
+
                     var exe = Path.Combine(resolvedDir, "FractalLauncher.exe");
+
                     Log.Info($"Запуск лаунчера: {exe}");
+
                     if (File.Exists(exe))
                     {
                         Process.Start(new ProcessStartInfo
@@ -434,14 +563,21 @@ public sealed class InstallerForm : Form
                             UseShellExecute = true
                         });
                     }
+
                     Close();
                     break;
                 }
+
                 case "startUninstall":
                 {
-                    if (_busy) return;
-                    var removeUserData = root.TryGetProperty("removeUserData", out var rd) && rd.GetBoolean();
+                    if (_busy)
+                        return;
+
+                    var removeUserData =
+                        root.TryGetProperty("removeUserData", out var rd) && rd.GetBoolean();
+
                     _ = Task.Run(() => RunUninstallAsync(removeUserData));
+
                     break;
                 }
             }
@@ -453,16 +589,29 @@ public sealed class InstallerForm : Form
         }
     }
 
-    private async Task RunInstallAsync(string installDir, bool desktopShortcut, bool startMenuShortcut, bool isRepair, bool isUpdate = false)
+    private async Task RunInstallAsync(
+        string installDir,
+        bool desktopShortcut,
+        bool startMenuShortcut,
+        bool isRepair,
+        bool isUpdate = false)
     {
         _busy = true;
         var totalSw = Stopwatch.StartNew();
+
         try
         {
             installDir = Path.GetFullPath(installDir.Trim());
+
             Log.Info($"Установка: dir={installDir}, desktop={desktopShortcut}, startMenu={startMenuShortcut}, repair={isRepair}, update={isUpdate}");
 
-            SendToUi(new { type = "progress", percent = 2, message = L10n.T("be.prepare") });
+            SendToUi(new
+            {
+                type = "progress",
+                percent = 2,
+                message = L10n.T("be.prepare")
+            });
+
             KillRunningLauncher();
 
             if (isUpdate || isRepair)
@@ -470,31 +619,57 @@ public sealed class InstallerForm : Form
                 CleanupLegacyElectronFiles(installDir);
             }
 
-            SendToUi(new { type = "progress", percent = 4, message = L10n.T("be.readArchive") });
+            SendToUi(new
+            {
+                type = "progress",
+                percent = 4,
+                message = L10n.T("be.readArchive")
+            });
+
             using var payloadStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip")
                 ?? throw new InvalidOperationException(L10n.T("be.noPayload"));
+
             Log.Info($"payload.zip открыт: {payloadStream.Length / (1024 * 1024)} MB");
 
             Directory.CreateDirectory(installDir);
+
             using var archive = new ZipArchive(payloadStream, ZipArchiveMode.Read);
-            var fileEntries = archive.Entries.Where(e => !string.IsNullOrEmpty(e.Name)).ToList();
+
+            var fileEntries = archive.Entries
+                .Where(e => !string.IsNullOrEmpty(e.Name))
+                .ToList();
+
             var totalCount = Math.Max(1, fileEntries.Count);
             var totalBytes = Math.Max(1L, fileEntries.Sum(e => Math.Max(1L, e.Length)));
+
             Log.Info($"Архив: {totalCount} файлов, {totalBytes / (1024 * 1024)} MB в распакованном виде");
 
             long copiedBytes = 0;
             int doneCount = 0;
             long lastEmitMs = 0;
-            var sw = Stopwatch.StartNew();
-            var fullBase = installDir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            var actionWord = isUpdate ? L10n.T("be.wordUpdate") : isRepair ? L10n.T("be.wordRepair") : L10n.T("be.wordExtract");
 
-            SendToUi(new { type = "progress", percent = 6, message = $"{actionWord}..." });
+            var sw = Stopwatch.StartNew();
+
+            var fullBase = installDir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+            var actionWord = isUpdate
+                ? L10n.T("be.wordUpdate")
+                : isRepair
+                    ? L10n.T("be.wordRepair")
+                    : L10n.T("be.wordExtract");
+
+            SendToUi(new
+            {
+                type = "progress",
+                percent = 6,
+                message = $"{actionWord}..."
+            });
 
             foreach (var entry in archive.Entries)
             {
                 var rel = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
                 var destPath = Path.GetFullPath(Path.Combine(installDir, rel));
+
                 if (!destPath.StartsWith(fullBase, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException(L10n.F("be.unsafePath", ("path", entry.FullName)));
 
@@ -505,9 +680,15 @@ public sealed class InstallerForm : Form
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
+
                 using (var src = entry.Open())
-                using (var dst = new FileStream(destPath, FileMode.Create, FileAccess.Write,
-                           FileShare.None, 1 << 20, FileOptions.SequentialScan))
+                using (var dst = new FileStream(
+                           destPath,
+                           FileMode.Create,
+                           FileAccess.Write,
+                           FileShare.None,
+                           1 << 20,
+                           FileOptions.SequentialScan))
                 {
                     src.CopyTo(dst, 1 << 20);
                 }
@@ -518,12 +699,19 @@ public sealed class InstallerForm : Form
                 if (doneCount == 1 || doneCount == totalCount || sw.ElapsedMilliseconds - lastEmitMs > 35)
                 {
                     lastEmitMs = sw.ElapsedMilliseconds;
+
                     var pct = Math.Min(92, 6 + (int)Math.Round((copiedBytes * 86.0) / totalBytes));
+
                     SendToUi(new
                     {
                         type = "progress",
                         percent = pct,
-                        message = L10n.F("be.progress", ("word", actionWord), ("done", doneCount.ToString()), ("total", totalCount.ToString()))
+                        message = L10n.F(
+                            "be.progress",
+                            ("word", actionWord),
+                            ("done", doneCount.ToString()),
+                            ("total", totalCount.ToString())
+                        )
                     });
                 }
             }
@@ -531,10 +719,17 @@ public sealed class InstallerForm : Form
             var speed = totalBytes / (1024.0 * 1024.0) / Math.Max(0.001, sw.ElapsedMilliseconds / 1000.0);
             Log.Info($"Распаковка завершена: {sw.ElapsedMilliseconds} ms, {doneCount} файлов, {speed:F1} MB/s");
 
-            SendToUi(new { type = "progress", percent = 95, message = L10n.T("be.shortcuts")});
+            SendToUi(new
+            {
+                type = "progress",
+                percent = 95,
+                message = L10n.T("be.shortcuts")
+            });
+
             var mainExe = Path.Combine(installDir, "FractalLauncher.exe");
             var uninstallExe = Path.Combine(installDir, "Uninstall.exe");
             var selfExe = Environment.ProcessPath;
+
             if (!string.IsNullOrEmpty(selfExe) && File.Exists(selfExe) &&
                 !string.Equals(Path.GetFullPath(selfExe), Path.GetFullPath(uninstallExe), StringComparison.OrdinalIgnoreCase))
             {
@@ -544,19 +739,28 @@ public sealed class InstallerForm : Form
 
             string? desktopLnk = null;
             string? startMenuLnk = null;
+
             if (desktopShortcut && File.Exists(mainExe))
             {
-                desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "FractalLauncher.lnk");
+                desktopLnk = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                    "FractalLauncher.lnk"
+                );
+
                 CreateShortcut(desktopLnk, mainExe, installDir, mainExe, "FractalLauncher");
             }
+
             if (startMenuShortcut && File.Exists(mainExe))
             {
                 var programsDir = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+
                 startMenuLnk = Path.Combine(programsDir, "FractalLauncher.lnk");
+
                 CreateShortcut(startMenuLnk, mainExe, installDir, mainExe, "FractalLauncher");
             }
 
             var metaPath = Path.Combine(installDir, ".install-meta.json");
+
             File.WriteAllText(metaPath, JsonSerializer.Serialize(new
             {
                 installDir,
@@ -564,14 +768,27 @@ public sealed class InstallerForm : Form
                 startMenuLnk
             }, JsonOpts));
 
-            SendToUi(new { type = "progress", percent = 98, message = L10n.T("be.finalize")});
+            SendToUi(new
+            {
+                type = "progress",
+                percent = 98,
+                message = L10n.T("be.finalize")
+            });
+
             RegisterUninstaller(installDir, mainExe, uninstallExe, totalBytes);
 
             await Task.Delay(180);
+
             var doneAction = isUpdate ? "update" : isRepair ? "repair" : "install";
-            var doneMessage = isUpdate ? L10n.F("be.doneUpdate", ("ver", _appVersion)) : isRepair ? L10n.T("be.doneRepair") : L10n.T("be.doneInstall");
+
+            var doneMessage = isUpdate
+                ? L10n.F("be.doneUpdate", ("ver", _appVersion))
+                : isRepair
+                    ? L10n.T("be.doneRepair")
+                    : L10n.T("be.doneInstall");
 
             Log.Info($"Установка завершена за {totalSw.ElapsedMilliseconds} ms ({doneAction})");
+
             SendToUi(new
             {
                 type = "done",
@@ -593,11 +810,15 @@ public sealed class InstallerForm : Form
 
     private static void CleanupLegacyElectronFiles(string installDir)
     {
-        if (!Directory.Exists(installDir)) return;
+        if (!Directory.Exists(installDir))
+            return;
+
         var removed = 0;
+
         foreach (var rel in LegacyElectronEntries)
         {
             var full = Path.Combine(installDir, rel);
+
             try
             {
                 if (Directory.Exists(full))
@@ -616,6 +837,7 @@ public sealed class InstallerForm : Form
                 Log.Info($"Не удалось удалить старый файл Electron ({rel}): {ex.Message}");
             }
         }
+
         if (removed > 0)
         {
             Log.Info($"Удалено устаревших файлов/папок Electron: {removed}");
@@ -626,29 +848,53 @@ public sealed class InstallerForm : Form
     {
         _busy = true;
         var totalSw = Stopwatch.StartNew();
+
         try
         {
             Log.Info($"Удаление: target={_uninstallTargetDir}, removeUserData={removeUserData}");
-            SendToUi(new { type = "progress", percent = 15, message = L10n.T("be.uninstClose") });
+
+            SendToUi(new
+            {
+                type = "progress",
+                percent = 15,
+                message = L10n.T("be.uninstClose")
+            });
+
             KillRunningLauncher();
+
             await Task.Delay(250);
 
-            SendToUi(new { type = "progress", percent = 45, message = L10n.T("be.uninstShortcuts") });
+            SendToUi(new
+            {
+                type = "progress",
+                percent = 45,
+                message = L10n.T("be.uninstShortcuts")
+            });
+
             var metaPath = Path.Combine(_uninstallTargetDir, ".install-meta.json");
+
             if (File.Exists(metaPath))
             {
                 try
                 {
                     using var doc = JsonDocument.Parse(File.ReadAllText(metaPath));
-                    if (doc.RootElement.TryGetProperty("desktopLnk", out var d) && d.ValueKind == JsonValueKind.String)
+
+                    if (doc.RootElement.TryGetProperty("desktopLnk", out var d) &&
+                        d.ValueKind == JsonValueKind.String)
                     {
                         var p = d.GetString();
-                        if (!string.IsNullOrEmpty(p) && File.Exists(p)) File.Delete(p);
+
+                        if (!string.IsNullOrEmpty(p) && File.Exists(p))
+                            File.Delete(p);
                     }
-                    if (doc.RootElement.TryGetProperty("startMenuLnk", out var s) && s.ValueKind == JsonValueKind.String)
+
+                    if (doc.RootElement.TryGetProperty("startMenuLnk", out var s) &&
+                        s.ValueKind == JsonValueKind.String)
                     {
                         var p = s.GetString();
-                        if (!string.IsNullOrEmpty(p) && File.Exists(p)) File.Delete(p);
+
+                        if (!string.IsNullOrEmpty(p) && File.Exists(p))
+                            File.Delete(p);
                     }
                 }
                 catch (Exception ex)
@@ -658,15 +904,38 @@ public sealed class InstallerForm : Form
             }
             else
             {
-                var defDesk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "FractalLauncher.lnk");
-                var defMenu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "FractalLauncher.lnk");
-                if (File.Exists(defDesk)) File.Delete(defDesk);
-                if (File.Exists(defMenu)) File.Delete(defMenu);
+                var defDesk = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                    "FractalLauncher.lnk"
+                );
+
+                var defMenu = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+                    "FractalLauncher.lnk"
+                );
+
+                if (File.Exists(defDesk))
+                    File.Delete(defDesk);
+
+                if (File.Exists(defMenu))
+                    File.Delete(defMenu);
             }
 
-            try { Registry.CurrentUser.DeleteSubKeyTree(UninstallRegPath, false); } catch { }
+            try
+            {
+                Registry.CurrentUser.DeleteSubKeyTree(UninstallRegPath, false);
+            }
+            catch
+            {
+            }
 
-            SendToUi(new { type = "progress", percent = 70, message = L10n.T("be.uninstFiles") });
+            SendToUi(new
+            {
+                type = "progress",
+                percent = 70,
+                message = L10n.T("be.uninstFiles")
+            });
+
             if (IsSafeUninstallDir(_uninstallTargetDir) && Directory.Exists(_uninstallTargetDir))
             {
                 using (Log.Stage("Удаление папки установки"))
@@ -675,7 +944,13 @@ public sealed class InstallerForm : Form
 
             if (removeUserData)
             {
-                SendToUi(new { type = "progress", percent = 90, message = L10n.T("be.uninstData") });
+                SendToUi(new
+                {
+                    type = "progress",
+                    percent = 90,
+                    message = L10n.T("be.uninstData")
+                });
+
                 if (Directory.Exists(DefaultDataDir))
                 {
                     using (Log.Stage("Удаление пользовательских данных"))
@@ -684,8 +959,15 @@ public sealed class InstallerForm : Form
             }
 
             await Task.Delay(180);
+
             Log.Info($"Удаление завершено за {totalSw.ElapsedMilliseconds} ms");
-            SendToUi(new { type = "done", action = "uninstall", message = L10n.T("be.uninstDone") });
+
+            SendToUi(new
+            {
+                type = "done",
+                action = "uninstall",
+                message = L10n.T("be.uninstDone")
+            });
         }
         catch (Exception ex)
         {
@@ -700,20 +982,33 @@ public sealed class InstallerForm : Form
 
     private static bool IsSafeUninstallDir(string dir)
     {
-        if (string.IsNullOrWhiteSpace(dir)) return false;
+        if (string.IsNullOrWhiteSpace(dir))
+            return false;
+
         var full = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar);
         var root = Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar);
+
         if (string.IsNullOrEmpty(root) || string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
             return false;
-        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd(Path.DirectorySeparatorChar);
+
+        var userProfile = Environment
+            .GetFolderPath(Environment.SpecialFolder.UserProfile)
+            .TrimEnd(Path.DirectorySeparatorChar);
+
         if (string.Equals(full, userProfile, StringComparison.OrdinalIgnoreCase))
             return false;
+
         return true;
     }
 
-    private void RegisterUninstaller(string installDir, string mainExe, string uninstallExe, long totalBytes)
+    private void RegisterUninstaller(
+        string installDir,
+        string mainExe,
+        string uninstallExe,
+        long totalBytes)
     {
         using var key = Registry.CurrentUser.CreateSubKey(UninstallRegPath);
+
         key.SetValue("DisplayName", "Fractal Launcher", RegistryValueKind.String);
         key.SetValue("DisplayVersion", _appVersion, RegistryValueKind.String);
         key.SetValue("Publisher", "Fractal Interactive", RegistryValueKind.String);
@@ -724,6 +1019,7 @@ public sealed class InstallerForm : Form
         key.SetValue("EstimatedSize", (int)Math.Max(1024, totalBytes / 1024), RegistryValueKind.DWord);
         key.SetValue("NoModify", 1, RegistryValueKind.DWord);
         key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+
         Log.Info("Uninstaller зарегистрирован в реестре (HKCU)");
     }
 
@@ -734,7 +1030,10 @@ public sealed class InstallerForm : Form
             using var key = Registry.CurrentUser.OpenSubKey(UninstallRegPath);
             return key?.GetValue("InstallLocation") as string;
         }
-        catch { return null; }
+        catch
+        {
+            return null;
+        }
     }
 
     private static string? ReadDisplayVersionFromRegistry()
@@ -744,7 +1043,10 @@ public sealed class InstallerForm : Form
             using var key = Registry.CurrentUser.OpenSubKey(UninstallRegPath);
             return key?.GetValue("DisplayVersion") as string;
         }
-        catch { return null; }
+        catch
+        {
+            return null;
+        }
     }
 
     private static void KillRunningLauncher()
@@ -752,6 +1054,7 @@ public sealed class InstallerForm : Form
         var procs = Process.GetProcessesByName("FractalLauncher")
             .Concat(Process.GetProcessesByName("fractal-launcher"))
             .ToArray();
+
         if (procs.Length == 0)
         {
             Log.Info("KillRunningLauncher: запущенных процессов нет");
@@ -759,63 +1062,119 @@ public sealed class InstallerForm : Form
         }
 
         Log.Info($"KillRunningLauncher: найдено процессов — {procs.Length}");
+
         foreach (var p in procs)
         {
-            try { p.Kill(); }
-            catch (Exception ex) { Log.Info($"Kill не удался: {ex.Message}"); }
+            try
+            {
+                p.Kill();
+            }
+            catch (Exception ex)
+            {
+                Log.Info($"Kill не удался: {ex.Message}");
+            }
         }
 
         var sw = Stopwatch.StartNew();
+
         foreach (var p in procs)
         {
             try
             {
                 var left = 3000 - (int)sw.ElapsedMilliseconds;
-                if (left > 0) p.WaitForExit(left);
+
+                if (left > 0)
+                    p.WaitForExit(left);
             }
-            catch { }
-            finally { p.Dispose(); }
+            catch
+            {
+            }
+            finally
+            {
+                p.Dispose();
+            }
         }
+
         Log.Info($"KillRunningLauncher: ожидание завершения — {sw.ElapsedMilliseconds} ms");
     }
 
-    private static void CreateShortcut(string shortcutPath, string targetPath, string workingDir, string iconPath, string description)
+    private static void CreateShortcut(
+        string shortcutPath,
+        string targetPath,
+        string workingDir,
+        string iconPath,
+        string description)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(shortcutPath)!);
+
         var shellType = Type.GetTypeFromProgID("WScript.Shell")
             ?? throw new InvalidOperationException("WScript.Shell недоступен");
 
         object? shell = null;
         object? shortcut = null;
+
         try
         {
             shell = Activator.CreateInstance(shellType)!;
-            shortcut = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { shortcutPath })!;
+
+            shortcut = shellType.InvokeMember(
+                "CreateShortcut",
+                BindingFlags.InvokeMethod,
+                null,
+                shell,
+                new object[] { shortcutPath }
+            )!;
+
             var st = shortcut.GetType();
+
             st.InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, new object[] { targetPath });
             st.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut, new object[] { workingDir });
             st.InvokeMember("IconLocation", BindingFlags.SetProperty, null, shortcut, new object[] { iconPath });
             st.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { description });
             st.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
+
             Log.Info($"Ярлык создан: {shortcutPath}");
         }
         finally
         {
-            if (shortcut != null) try { Marshal.FinalReleaseComObject(shortcut); } catch { }
-            if (shell != null) try { Marshal.FinalReleaseComObject(shell); } catch { }
+            if (shortcut != null)
+            {
+                try
+                {
+                    Marshal.FinalReleaseComObject(shortcut);
+                }
+                catch
+                {
+                }
+            }
+
+            if (shell != null)
+            {
+                try
+                {
+                    Marshal.FinalReleaseComObject(shell);
+                }
+                catch
+                {
+                }
+            }
         }
     }
 
     private static (long requiredMb, long freeMb) GetDiskStats(string targetPath)
     {
         long freeMb = 0;
+
         try
         {
             var root = Path.GetPathRoot(Path.GetFullPath(targetPath)) ?? "C:\\";
             var drive = new DriveInfo(root);
             freeMb = drive.AvailableFreeSpace / (1024 * 1024);
         }
-        catch { }
+        catch
+        {
+        }
+
         return (RequiredMbCache.Value, freeMb);
     }
 
@@ -823,15 +1182,18 @@ public sealed class InstallerForm : Form
     {
         using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name)
             ?? throw new FileNotFoundException($"Не найден встроенный ресурс: {name}");
+
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
     }
 
     private void SendToUi(object payload)
     {
-        if (IsDisposed || !IsHandleCreated) return;
+        if (IsDisposed || !IsHandleCreated)
+            return;
 
         string json;
+
         try
         {
             json = JsonSerializer.Serialize(payload, JsonOpts);
@@ -846,7 +1208,9 @@ public sealed class InstallerForm : Form
         {
             try
             {
-                if (IsDisposed) return;
+                if (IsDisposed)
+                    return;
+
                 _webView?.CoreWebView2?.PostWebMessageAsJson(json);
             }
             catch (Exception ex)
@@ -857,24 +1221,36 @@ public sealed class InstallerForm : Form
 
         try
         {
-            if (InvokeRequired) BeginInvoke((Action)Post);
-            else Post();
+            if (InvokeRequired)
+                BeginInvoke((Action)Post);
+            else
+                Post();
         }
-        catch (ObjectDisposedException) { }
-        catch (InvalidOperationException) { }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
     }
 
     private void CleanupTempSelfIfNeeded()
     {
-        if (!_isUninstall && !_autoUpdate) return;
+        if (!_isUninstall && !_autoUpdate)
+            return;
+
         var selfPath = Environment.ProcessPath;
-        if (string.IsNullOrEmpty(selfPath)) return;
+
+        if (string.IsNullOrEmpty(selfPath))
+            return;
+
         if (Path.GetDirectoryName(selfPath)?.TrimEnd('\\')
-            .Equals(Path.GetTempPath().TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) == true)
+                .Equals(Path.GetTempPath().TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) == true)
         {
             try
             {
                 Log.Info($"Запланировано удаление временной копии: {selfPath}");
+
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = "cmd.exe",
@@ -883,7 +1259,9 @@ public sealed class InstallerForm : Form
                     UseShellExecute = false
                 });
             }
-            catch { }
+            catch
+            {
+            }
         }
     }
 }
