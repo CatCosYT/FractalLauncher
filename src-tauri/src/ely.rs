@@ -470,26 +470,44 @@ pub async fn fetch_skin_png_to_cache(
 	http: &Client,
 	url: &str,
 	cache_dir: &Path,
-	file_name: &str,
+	_file_name: &str,
 ) -> Result<PickedSkinFile, String> {
 	let parsed = Url::parse(url).map_err(|_| "Некорректная ссылка на скин.".to_string())?;
 	if parsed.scheme() != "https" {
 		return Err("Разрешены только HTTPS-ссылки на скины.".into());
 	}
+	let tex_dir = cache_dir.join("textures");
+	let hash = hex::encode(Sha256::digest(url.as_bytes()));
+	let path = tex_dir.join(format!("{}.png", &hash[..32]));
+
+	if path.is_file() {
+		let max_age = if url.contains("textures.minecraft.net/texture/") || url.contains("assets.mcasset.cloud/") {
+			Duration::from_secs(30 * 24 * 3600)
+		} else {
+			Duration::from_secs(6 * 3600)
+		};
+		let fresh = fs::metadata(&path)
+			.and_then(|m| m.modified())
+			.ok()
+			.and_then(|m| m.elapsed().ok())
+			.map(|e| e < max_age)
+			.unwrap_or(false);
+		if fresh && let Ok(ok) = validate_and_read_skin_png(&path) {
+			return Ok(ok);
+		}
+	}
+
 	let bytes = fetch_png_bytes(http, url)
 		.await
+		.or_else(|| fs::read(&path).ok())
 		.ok_or_else(|| "Не удалось скачать скин (или файл не является PNG).".to_string())?;
 	if bytes.len() > 2 * 1024 * 1024 {
 		return Err("Файл скина не должен превышать 2 МБ.".into());
 	}
-	fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
-	let safe: String = file_name
-		.chars()
-		.map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
-		.collect();
-	let safe = if safe.to_lowercase().ends_with(".png") { safe } else { format!("{safe}.png") };
-	let path = cache_dir.join(format!("{}-{safe}", Utc::now().timestamp_millis()));
-	fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+	fs::create_dir_all(&tex_dir).map_err(|e| e.to_string())?;
+	let tmp = path.with_extension("tmp");
+	fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+	let _ = fs::rename(&tmp, &path);
 	validate_and_read_skin_png(&path)
 }
 

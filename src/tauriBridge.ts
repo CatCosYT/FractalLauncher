@@ -6,7 +6,6 @@ import type { RpcActivityPayload } from "./types/rpc";
 function makeListener<T>(eventName: string, cb: (payload: T) => void): () => void {
 	let cancelled = false;
 	let unlisten: (() => void) | null = null;
-
 	listen<T>(eventName, event => {
 		if (!cancelled) cb(event.payload);
 	})
@@ -15,7 +14,6 @@ function makeListener<T>(eventName: string, cb: (payload: T) => void): () => voi
 			else unlisten = fn;
 		})
 		.catch(() => {});
-
 	return () => {
 		cancelled = true;
 		unlisten?.();
@@ -37,6 +35,12 @@ const api: LauncherAPI = {
 	setAccountLabel: args => invoke("accounts_set_label", { args }),
 	reorderAccounts: ids => invoke("accounts_reorder", { args: { ids } }),
 	touchAccount: id => invoke("accounts_touch", { id }),
+
+	mpiSearchMods: (query, limit = 10) => invoke("mpi_search_mods", { query, limit }),
+	mpiSearchAuthors: (query, limit = 8) => invoke("mpi_search_authors", { query, limit }),
+	mpiGetTags: () => invoke("mpi_get_tags"),
+	mpiSearchModpacks: args => invoke("mpi_search_modpacks", { args }),
+	mpiGetModpackMods: (modpackId, limit = 100, page = 1) => invoke("mpi_get_modpack_mods", { modpackId, limit, page }),
 
 	pickJavaExecutable: () => invoke("runtime_pick_java_exe"),
 	setCustomJavaPath: args => invoke("runtime_set_custom_java", { args }),
@@ -91,6 +95,7 @@ const api: LauncherAPI = {
 	onInstallProgress: cb => makeListener("curseforge:installProgress", cb),
 	importModpack: args => invoke("instances_import_modpack", { args }),
 	pickModpackFile: () => invoke("instances_pick_modpack_file"),
+	getCurseForgeFileChangelog: (modId, fileId) => invoke("curseforge_file_changelog", { modId, fileId }),
 
 	getModrinthCategories: projectType => invoke("modrinth_categories", { projectType }),
 	searchModrinth: args => invoke("modrinth_search", { args }),
