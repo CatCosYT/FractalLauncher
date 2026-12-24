@@ -1,6 +1,6 @@
 [package]
 name = "fractal-launcher"
-version = "0.6.1"
+version = "0.6.2"
 description = "Fractal Launcher"
 authors = ["Fractal Interactive"]
 edition = "2024"

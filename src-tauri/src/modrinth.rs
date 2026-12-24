@@ -190,7 +190,7 @@ pub fn candidate_full_modrinth_icon(url: &str) -> Option<String> {
 async fn head_ok(http: &Client, url: &str) -> bool {
 	match http
 		.head(url)
-		.header("User-Agent", "FractalLauncher/0.6.1 (https://github.com/CatCosYT/FractalLauncher; catcosyt@gmail.com)")
+		.header("User-Agent", "FractalLauncher/0.6.2 (https://github.com/CatCosYT/FractalLauncher; catcosyt@gmail.com)")
 		.send()
 		.await
 	{
@@ -333,9 +333,7 @@ pub async fn get_modrinth_project(
 	cancel: &CancellationToken,
 ) -> Result<Value, AppError> {
 	let url = format!("{MODRINTH_API}/project/{}", encode_seg(id_or_slug));
-	let mut project = request_json(http, &url, "", Method::GET, None, cancel).await?;
-	upgrade_modrinth_icon_fields(http, &mut project).await;
-	Ok(project)
+	request_json(http, &url, "", Method::GET, None, cancel).await
 }
 
 pub async fn get_modrinth_versions(

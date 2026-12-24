@@ -374,6 +374,55 @@ fn library_dedupe_key(coords: &str) -> String {
     if parts.len() >= 4 { format!("{}:{}:{}", parts[0], parts[1], parts[3]) } else if parts.len() >= 2 { format!("{}:{}", parts[0], parts[1]) } else { coords.to_string() }
 }
 
+fn parse_log4j_ver_key(coords: &str) -> Option<(Vec<u32>, bool)> {
+	let main = coords.split('@').next().unwrap_or(coords);
+	let parts: Vec<&str> = main.split(':').collect();
+	if parts.len() < 3 || parts[0] != "org.apache.logging.log4j" {
+		return None;
+	}
+	let ver = parts[2];
+	let nums: Vec<u32> = ver
+		.split(|c: char| !c.is_ascii_digit())
+		.filter(|s| !s.is_empty())
+		.filter_map(|s| s.parse::<u32>().ok())
+		.collect();
+	let is_fixed = ver.contains("fixed") || (!ver.contains("beta") && !ver.contains("alpha"));
+	Some((nums, is_fixed))
+}
+
+async fn ensure_log4j_config_arg(
+	http: &Client,
+	mc_dir: &Path,
+	child_json: &Value,
+	parent_json: Option<&Value>,
+	cancel: &CancellationToken,
+) -> Option<String> {
+	let logging = child_json
+		.get("logging")
+		.and_then(|l| l.get("client"))
+		.or_else(|| parent_json.and_then(|p| p.get("logging")).and_then(|l| l.get("client")))?;
+	let arg_tpl = logging
+		.get("argument")
+		.and_then(|v| v.as_str())
+		.unwrap_or("-Dlog4j.configurationFile=${path}");
+	let file_obj = logging.get("file")?;
+	let file_id = file_obj.get("id").and_then(|v| v.as_str())?;
+	let file_url = file_obj.get("url").and_then(|v| v.as_str())?;
+	let file_sha1 = file_obj.get("sha1").and_then(|v| v.as_str());
+
+	let log_dir = mc_dir.join("assets").join("log_configs");
+	let dest = resolve_safe_sub_path(&log_dir, file_id).ok()?;
+	if !file_matches_sha1(&dest, file_sha1) {
+		fs::create_dir_all(&log_dir).ok()?;
+		download_file(http, file_url, &dest, "", cancel).await.ok()?;
+		if file_sha1.is_some() && !file_matches_sha1(&dest, file_sha1) {
+			let _ = fs::remove_file(&dest);
+			return None;
+		}
+	}
+	Some(arg_tpl.replace("${path}", &dest.to_string_lossy()))
+}
+
 fn extract_natives_jar_sync(jar_path: &Path, natives_dir: &Path) -> Result<(), String> {
     let file = File::open(jar_path).map_err(|e| e.to_string())?;
     let mut archive = ZipArchive::new(file).map_err(|e| l10n::f("rt.zip.natives", &[("path", jar_path.display().to_string()), ("e", e.to_string())]))?;
@@ -932,7 +981,12 @@ pub async fn launch_minecraft_instance(
     let natives_dir = versions_dir.join(&base_vanilla_id).join("natives");
     let natives_empty = !natives_dir.exists() || fs::read_dir(&natives_dir).map(|mut r| r.next().is_none()).unwrap_or(true);
     fs::create_dir_all(&natives_dir)?;
-    let (mut seen_keys, mut resolved_jars, mut missing_libs, mut pending_natives) = (HashSet::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut seen_libs, mut resolved_jars, mut missing_libs, mut pending_natives) = (
+        HashMap::<String, (usize, Option<(Vec<u32>, bool)>)>::new(),
+        Vec::<PathBuf>::new(),
+        Vec::new(),
+        Vec::new(),
+    );
     for src in [Some(&child_json), parent_json.as_ref()].into_iter().flatten() {
         if let Some(libs) = src.get("libraries").and_then(|v| v.as_array()) {
             for lib in libs {
@@ -941,10 +995,28 @@ pub async fn launch_minecraft_instance(
                 let dedupe_key = if !coords.is_empty() { library_dedupe_key(coords) } else { lib.to_string() };
                 let art = lib.get("downloads").and_then(|d| d.get("artifact"));
                 let rel_path = art.and_then(|a| a.get("path")).and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| if coords.is_empty() { String::new() } else { maven_coords_to_path(coords) });
-                if !rel_path.is_empty() && lib.get("natives").is_none() && seen_keys.insert(dedupe_key) {
+                if !rel_path.is_empty() && lib.get("natives").is_none() {
                     let jar_dest = resolve_safe_sub_path(&libs_dir, &rel_path).map_err(AppError::Other)?;
-                    if !jar_dest.exists() && let Some(url) = art.and_then(|a| a.get("url")).and_then(|v| v.as_str()) { missing_libs.push((url.to_string(), jar_dest.clone(), false)); }
-                    resolved_jars.push(jar_dest);
+                    let ver_key = parse_log4j_ver_key(coords);
+                    if let Some((idx, prev_ver)) = seen_libs.get(&dedupe_key).cloned() {
+                        // Если это log4j и в parent версия новее — заменяем уязвимую версию из child
+                        if let (Some(new_v), Some(old_v)) = (&ver_key, &prev_ver)
+                            && new_v > old_v
+                        {
+                            if !jar_dest.exists() && let Some(url) = art.and_then(|a| a.get("url")).and_then(|v| v.as_str()) {
+                                missing_libs.push((url.to_string(), jar_dest.clone(), false));
+                            }
+                            resolved_jars[idx] = jar_dest;
+                            seen_libs.insert(dedupe_key, (idx, ver_key));
+                        }
+                    } else {
+                        if !jar_dest.exists() && let Some(url) = art.and_then(|a| a.get("url")).and_then(|v| v.as_str()) {
+                            missing_libs.push((url.to_string(), jar_dest.clone(), false));
+                        }
+                        let idx = resolved_jars.len();
+                        resolved_jars.push(jar_dest);
+                        seen_libs.insert(dedupe_key, (idx, ver_key));
+                    }
                 }
                 if let Some(nat_key_raw) = lib.get("natives").and_then(|n| n.get(os_key)).and_then(|v| v.as_str()) {
                     let rk = nat_key_raw.replace("${arch}", if cfg!(target_arch = "x86") { "32" } else { "64" });
@@ -1048,6 +1120,29 @@ pub async fn launch_minecraft_instance(
     if let Some(ip) = injector_path && ip.exists() {
         final_args.push(format!("-javaagent:{}={auth_url}", ip.to_string_lossy()));
         final_args.push("-Dauthlibinjector.side=client".into());
+    }
+    // Авто-патч Log4Shell / JNDI для старых версий Minecraft и Java 8
+    let has_flag = |prefix: &str| {
+        extra_user_jvm.iter().any(|a| a.starts_with(prefix))
+            || filtered_jvm.iter().any(|a| a.starts_with(prefix))
+    };
+    if !has_flag("-Dlog4j2.formatMsgNoLookups=") {
+        final_args.push("-Dlog4j2.formatMsgNoLookups=true".into());
+    }
+    for jndi_flag in [
+        "-Dcom.sun.jndi.ldap.object.trustURLCodebase=false",
+        "-Dcom.sun.jndi.rmi.object.trustURLCodebase=false",
+        "-Dcom.sun.jndi.cosnaming.object.trustURLCodebase=false",
+    ] {
+        let prefix = jndi_flag.split('=').next().unwrap_or(jndi_flag);
+        if !has_flag(prefix) {
+            final_args.push(jndi_flag.into());
+        }
+    }
+    if !has_flag("-Dlog4j.configurationFile=")
+        && let Some(log_arg) = ensure_log4j_config_arg(http, &mc_dir, &child_json, parent_json.as_ref(), cancel).await
+    {
+        final_args.push(log_arg);
     }
     final_args.push("-Xms512M".into());
     final_args.push(format!("-Xmx{ram_mb}M"));

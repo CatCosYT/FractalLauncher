@@ -61,6 +61,27 @@ struct GameRpcSession {
 static GAME_RPC_SESSIONS: LazyLock<Mutex<HashMap<String, GameRpcSession>>> =
 	LazyLock::new(|| Mutex::new(HashMap::new()));
 
+	#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModUpdateOption {
+	pub provider: String,
+	pub version_id: String,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub file_id: Option<u64>,
+	pub display_name: String,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub version_number: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub file_name: Option<String>,
+	pub release_type: String,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub file_date: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub download_url: Option<String>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub changelog: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestrictedModFile {
@@ -278,6 +299,8 @@ pub struct ProfileModItem {
 	pub latest_display_name: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub latest_download_url: Option<String>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub available_updates: Vec<ModUpdateOption>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -668,6 +691,7 @@ pub fn list_instance_mods(instance_dir: &Path) -> Vec<ProfileModItem> {
 			website_url: cached.and_then(|c| c.website_url.clone()), display_name: cached.and_then(|c| c.display_name.clone()),
 			file_date: cached.and_then(|c| c.file_date.clone()),
 			update_available: None, latest_file_id: None, latest_file_name: None, latest_display_name: None, latest_download_url: None,
+			available_updates: Vec::new(),
 		});
 	}
 	list.sort_by(|a, b| a.mod_name.as_deref().unwrap_or(&a.base_name).to_lowercase().cmp(&b.mod_name.as_deref().unwrap_or(&b.base_name).to_lowercase()));
@@ -1206,7 +1230,7 @@ pub async fn install_modrinth_modpack_flow(
 	state: &AppState, task_id: Option<String>, project_id: &str, version_id: Option<&str>,
 	emit: &InstallProgressEmit, cancel: &CancellationToken,
 ) -> Result<InstallModpackResult, AppError> {
-	let concurrency = state.read_settings().download_concurrency as usize;
+	let _concurrency = state.read_settings().download_concurrency as usize;
 	emit(InstallProgress { task_id: task_id.clone(), project_id: 0, file_id: 0, stage: "metadata".into(), message: "Получаем данные сборки Modrinth...".into(), completed: None, total: None });
 	let (proj_res, vers_res) = tokio::join!(get_modrinth_project(&state.http, project_id, cancel), get_modrinth_versions(&state.http, project_id, None, None, cancel));
 	let project = proj_res?;

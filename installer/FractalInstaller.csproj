@@ -10,7 +10,7 @@
 
     <ApplicationIcon>..\src-tauri\icons\icon.ico</ApplicationIcon>
 
-    <AppVersion Condition="'$(AppVersion)' == ''">0.6.1</AppVersion>
+    <AppVersion Condition="'$(AppVersion)' == ''">0.6.2</AppVersion>
     <Version>$(AppVersion)</Version>
     <InformationalVersion>$(AppVersion)</InformationalVersion>
 
