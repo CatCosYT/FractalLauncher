@@ -1779,6 +1779,11 @@ fn settings_update(state: State<'_, AppState>, next: UserSettingsPatch) -> Resul
 fn settings_get_paths(state: State<'_, AppState>) -> LauncherPaths { state.launcher_paths() }
 
 #[tauri::command]
+fn rpc_get_status(state: State<'_, AppState>) -> discord_rpc::RpcStatus {
+	state.discord_rpc.status()
+}
+
+#[tauri::command]
 fn discord_rpc_update(state: State<'_, AppState>, payload: serde_json::Value) {
 	state.discord_rpc.update_patch(payload);
 }
@@ -2029,6 +2034,7 @@ pub fn run() {
 			settings_open_data_folder,
 			downloads_cancel,
 			discord_rpc_update,
+			rpc_get_status,
 			dialog_choose_directory,
 			runtime_list_java,
 			runtime_install_java,

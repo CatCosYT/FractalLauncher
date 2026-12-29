@@ -38,6 +38,36 @@ pub fn msa_client_id() -> Option<String> {
 		.map(str::to_string)
 }
 
+pub fn lolka_client_id() -> String {
+	if let Ok(v) = std::env::var("LOLKA_CLIENT_ID") {
+		let trimmed = v.trim();
+		if !trimmed.is_empty() {
+			return trimmed.to_string();
+		}
+	}
+	option_env!("LOLKA_CLIENT_ID")
+		.map(str::trim)
+		.filter(|s| !s.is_empty())
+		.unwrap_or("")
+		.to_string()
+}
+
+pub fn rpc_logo_url() -> Option<String> {
+	for key in ["LOLKA_LOGO_URL", "RPC_LOGO_URL"] {
+		if let Ok(v) = std::env::var(key) {
+			let trimmed = v.trim();
+			if !trimmed.is_empty() {
+				return Some(trimmed.to_string());
+			}
+		}
+	}
+	option_env!("LOLKA_LOGO_URL")
+		.or(option_env!("RPC_LOGO_URL"))
+		.map(str::trim)
+		.filter(|s| !s.is_empty())
+		.map(str::to_string)
+}
+
 pub fn discord_client_id() -> String {
 	if let Ok(v) = std::env::var("DISCORD_CLIENT_ID") {
 		let trimmed = v.trim();
@@ -225,7 +255,11 @@ impl AppState {
 			default_data_dir,
 			default_instances_dir,
 			running_games: std::sync::Arc::new(Mutex::new(HashMap::new())),
-			discord_rpc: DiscordRpcService::start(discord_client_id()),
+			discord_rpc: DiscordRpcService::start_with_lolka(
+				discord_client_id(),
+				lolka_client_id(),
+				rpc_logo_url(),
+			),
 			sys: Mutex::new(sys),
 			cpu_cores,
 			cpu_model,
