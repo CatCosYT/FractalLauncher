@@ -1279,7 +1279,18 @@ fn build_game_presence(meta: &InstalledInstanceMeta, loader_type: LoaderType, lo
 	let loader_label = match (loader_type, loader_ver.filter(|s| !s.is_empty() && *s != "latest")) { (LoaderType::Vanilla, _) | (_, None) => loader_name.to_string(), (_, Some(v)) => format!("{loader_name} {v}") };
 	let large_key = meta.logo_url.as_deref().filter(|u| u.to_ascii_lowercase().starts_with("https://")).unwrap_or("app_logo").to_string();
 	let buttons = meta.website_url.as_deref().filter(|u| u.starts_with("http://") || u.starts_with("https://")).map(|u| vec![RpcButton { label: "Страница сборки".into(), url: u.to_string() }]);
-	RpcActivity { details: Some(format!("Играет в {}", meta.name)), state: Some("Загружается...".into()), start_timestamp_ms: None, large_image_key: Some(large_key), large_image_text: None, small_image_key: Some(loader_type.as_str().to_string()), small_image_text: Some(loader_label), buttons }
+	RpcActivity {
+		name: Some("Fractal Launcher".into()),
+		details: Some(format!("Играет в {}", meta.name)),
+		state: Some("Загружается...".into()),
+		start_timestamp_ms: None,
+		large_image_key: Some(large_key),
+		large_image_text: None,
+		small_image_key: Some(loader_type.as_str().to_string()),
+		small_image_text: Some(loader_label),
+		buttons,
+		..Default::default()
+	}
 }
 
 pub async fn launch_game_flow(app: AppHandle, state: &AppState, instance_id: String) -> Result<Value, String> {
@@ -1344,7 +1355,7 @@ pub async fn launch_game_flow(app: AppHandle, state: &AppState, instance_id: Str
 	let on_status: Arc<dyn Fn(&str, Option<i32>, &str) + Send + Sync> = Arc::new(move |status, exit_code, message| {
 		let st = app_for_status.state::<AppState>();
 		match status {
-			"preparing" => st.discord_rpc.set_activity(RpcActivity { details: Some(format!("Запускает {}", meta_st.name)), state: Some("Готовим Java, ядро и библиотеки...".into()), start_timestamp_ms: Some(now_millis()), large_image_key: Some("app_logo".into()), large_image_text: Some(meta_st.name.clone()), small_image_key: Some(loader_type.as_str().to_string()), small_image_text: Some(message.to_string()), buttons: None }),
+			"preparing" => st.discord_rpc.set_activity(RpcActivity {name: Some("Fractal Launcher".into()),details: Some(format!("Запускает {}", meta_st.name)),state: Some("Готовим Java, ядро и библиотеки...".into()),start_timestamp_ms: Some(now_millis()),large_image_key: Some("app_logo".into()),large_image_text: Some(meta_st.name.clone()),small_image_key: Some(loader_type.as_str().to_string()),small_image_text: Some(message.to_string()),..Default::default()}),
 			"running" => {
 				let now = now_millis();
 				start_ms_st.store(now as u64, Ordering::Relaxed);
