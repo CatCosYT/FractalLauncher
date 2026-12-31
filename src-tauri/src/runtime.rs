@@ -473,6 +473,323 @@ fn neoforge_prefix_for_mc(mc_version: &str) -> String {
 
 fn urlencoding_seg(s: &str) -> String { percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string() }
 
+fn normalize_legacy_maven_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.contains("files.minecraftforge.net/maven") {
+        "https://maven.minecraftforge.net".to_string()
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        format!("https://{rest}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn legacy_library_candidate_urls(lib: &Value, rel_path: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut push_unique = |u: String| {
+        if !u.is_empty() && !urls.contains(&u) {
+            urls.push(u);
+        }
+    };
+
+    if let Some(u) = lib
+        .get("downloads")
+        .and_then(|d| d.get("artifact"))
+        .and_then(|a| a.get("url"))
+        .and_then(|v| v.as_str())
+    {
+        push_unique(u.to_string());
+    }
+    if let Some(base) = lib.get("url").and_then(|v| v.as_str()) {
+        let norm = normalize_legacy_maven_url(base);
+        push_unique(format!("{norm}/{rel_path}"));
+    }
+    push_unique(format!("{FORGE_MAVEN}/{rel_path}"));
+    push_unique(format!("https://libraries.minecraft.net/{rel_path}"));
+    push_unique(format!("https://repo1.maven.org/maven2/{rel_path}"));
+    urls
+}
+
+fn forge_base_version(v: &str) -> &str {
+    v.split_once('-').map(|(base, _)| base).unwrap_or(v)
+}
+
+fn matches_forge_promo(short: &str, promo: Option<&str>) -> bool {
+    let Some(p) = promo else { return false };
+    short == p || forge_base_version(short) == p
+}
+
+fn is_legacy_lib_client_required(lib: &Value) -> bool {
+    lib.get("clientreq").and_then(|v| v.as_bool()) != Some(false)
+}
+
+struct LegacyForgeLibrary {
+    coords: String,
+    rel_path: String,
+    urls: Vec<String>,
+    sha1: Option<String>,
+}
+
+struct LegacyForgePlan {
+    target_id: String,
+    version_json: Value,
+    libraries: Vec<LegacyForgeLibrary>,
+}
+
+fn normalize_legacy_forge_id(raw: &str, mc_version: &str) -> String {
+    let prefix = format!("{mc_version}-forge");
+    if raw.to_ascii_lowercase().starts_with(&prefix) {
+        let after = &raw[prefix.len()..];
+        let after = after.strip_prefix('-').unwrap_or(after);
+        // убираем ведущий "{mc_version}-" (встречается у 1.12.2: `1.12.2-forge1.12.2-14.23.5.2847`)
+        let after = after.strip_prefix(&format!("{mc_version}-")).unwrap_or(after);
+        // убираем хвостовой "-{mc_version}" (встречается у 1.7.10/1.8.9: `10.13.4.1614-1.7.10`)
+        let after = after.strip_suffix(&format!("-{mc_version}")).unwrap_or(after);
+        if !after.is_empty() {
+            return format!("{mc_version}-forge-{after}");
+        }
+    }
+    raw.to_string()
+}
+
+fn extract_legacy_forge_from_installer(
+    installer_path: &Path,
+    mc_dir: &Path,
+    mc_version: &str,
+) -> Result<Option<LegacyForgePlan>, String> {
+    let file = File::open(installer_path).map_err(|e| e.to_string())?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| format!("Не удалось открыть установщик Forge: {e}"))?;
+
+    let mut raw_profile = String::new();
+    {
+        let Ok(mut entry) = archive.by_name("install_profile.json") else {
+            return Ok(None);
+        };
+        if is_zip_symlink(&entry) {
+            return Err("install_profile.json не может быть символьной ссылкой.".into());
+        }
+        std::io::Read::read_to_string(&mut entry, &mut raw_profile).map_err(|e| e.to_string())?;
+    }
+
+    let profile: Value = serde_json::from_str(&raw_profile)
+        .map_err(|e| format!("Некорректный install_profile.json: {e}"))?;
+
+    let (Some(install), Some(version_info)) = (
+        profile.get("install").and_then(|v| v.as_object()),
+        profile.get("versionInfo").cloned(),
+    ) else {
+        // Современный формат установщика (1.12.2-2851+, 1.13+)
+        return Ok(None);
+    };
+
+    let raw_target_id = install
+    .get("target")
+    .and_then(|v| v.as_str())
+    .or_else(|| version_info.get("id").and_then(|v| v.as_str()))
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .ok_or_else(|| "В install_profile.json отсутствует target/id.".to_string())?
+    .to_string();
+
+    let target_id = normalize_legacy_forge_id(&raw_target_id, mc_version);
+
+    let libs_dir = mc_dir.join("libraries");
+    let mut extracted_keys = HashSet::new();
+
+    if let (Some(forge_coords), Some(jar_entry_raw)) = (
+        install.get("path").and_then(|v| v.as_str()),
+        install.get("filePath").and_then(|v| v.as_str()),
+    ) {
+        let rel = maven_coords_to_path(forge_coords);
+        if !rel.is_empty() {
+            let entry_name = normalize_archive_path(jar_entry_raw);
+            let entry_name = entry_name.trim_start_matches('/');
+            let mut entry = archive
+                .by_name(entry_name)
+                .map_err(|_| format!("В установщике Forge не найден файл {entry_name}"))?;
+            if is_zip_symlink(&entry) {
+                return Err(format!("Символьная ссылка в установщике запрещена: {entry_name}"));
+            }
+            let dest = resolve_safe_sub_path(&libs_dir, &rel)?;
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut out = File::create(&dest).map_err(|e| e.to_string())?;
+            io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+            extracted_keys.insert(library_dedupe_key(forge_coords));
+        }
+    }
+
+    // Если в архиве есть папка maven/ — распаковываем и её
+    for i in 0..archive.len() {
+        let Ok(mut entry) = archive.by_index(i) else { continue };
+        let name = normalize_archive_path(entry.name());
+        let Some(rel) = name.strip_prefix("maven/") else { continue };
+        if rel.is_empty() || rel.ends_with('/') || is_zip_symlink(&entry) {
+            continue;
+        }
+        let dest = resolve_safe_sub_path(&libs_dir, rel)?;
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut out = File::create(&dest).map_err(|e| e.to_string())?;
+        io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+    }
+
+    let mut version_json = version_info;
+    if let Some(obj) = version_json.as_object_mut() {
+        obj.insert("id".into(), Value::String(target_id.clone()));
+        if obj.get("inheritsFrom").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+            obj.insert("inheritsFrom".into(), Value::String(mc_version.to_string()));
+        }
+    }
+
+    let mut libraries = Vec::new();
+    if let Some(libs) = version_json.get("libraries").and_then(|v| v.as_array()) {
+        for lib in libs {
+            if !is_legacy_lib_client_required(lib)
+                || !is_rule_group_allowed(lib.get("rules").and_then(|r| r.as_array()))
+            {
+                continue;
+            }
+            let coords = lib.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if coords.is_empty() || extracted_keys.contains(&library_dedupe_key(coords)) {
+                continue;
+            }
+            let art = lib.get("downloads").and_then(|d| d.get("artifact"));
+            let rel_path = art
+                .and_then(|a| a.get("path"))
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .unwrap_or_else(|| maven_coords_to_path(coords));
+            if rel_path.is_empty() {
+                continue;
+            }
+            libraries.push(LegacyForgeLibrary {
+                coords: coords.to_string(),
+                urls: legacy_library_candidate_urls(lib, &rel_path),
+                sha1: art.and_then(|a| a.get("sha1")).and_then(|v| v.as_str()).map(String::from),
+                rel_path,
+            });
+        }
+    }
+
+    Ok(Some(LegacyForgePlan {
+        target_id,
+        version_json,
+        libraries,
+    }))
+}
+
+async fn download_from_candidates(
+    http: &Client,
+    urls: &[String],
+    dest: &Path,
+    sha1: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    if dest.exists() && file_matches_sha1(dest, sha1) {
+        return Ok(());
+    }
+    let mut last_err = None;
+    for url in urls {
+        match download_file(http, url, dest, "", cancel).await {
+            Ok(_) => {
+                if sha1.is_some() && !file_matches_sha1(dest, sha1) {
+                    let _ = fs::remove_file(dest);
+                    last_err = Some(AppError::Other(format!("Не совпал SHA1 для {url}")));
+                    continue;
+                }
+                return Ok(());
+            }
+            Err(e) if e.is_cancelled() => return Err(e),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| AppError::Other(format!("Не удалось скачать {}", dest.display()))))
+}
+
+async fn download_forge_installer_resolved(
+    http: &Client,
+    data_dir: &Path,
+    maven_base: &str,
+    group: &str,
+    artifact: &str,
+    mc_version: &str,
+    chosen_short: &str,
+    is_neo: bool,
+    legacy_201: bool,
+    cancel: &CancellationToken,
+) -> Result<(String, String, PathBuf), AppError> {
+    let prefix = format!("{mc_version}-");
+    let base_short = chosen_short.strip_prefix(&prefix).unwrap_or(chosen_short);
+
+    let mut candidates = Vec::new();
+    let mut push_ver = |v: String| {
+        if !v.is_empty() && !candidates.contains(&v) {
+            candidates.push(v);
+        }
+    };
+
+    if is_neo && !legacy_201 {
+        push_ver(chosen_short.to_string());
+    } else {
+        push_ver(format!("{prefix}{base_short}"));
+        if !is_neo && !base_short.ends_with(&format!("-{mc_version}")) {
+            push_ver(format!("{prefix}{base_short}-{mc_version}"));
+        }
+    }
+
+    let try_download = |full_ver: String| {
+        let http = http.clone();
+        let installers_dir = data_dir.join("downloads").join("installers");
+        let cancel = cancel.clone();
+        let prefix_c = prefix.clone(); // клон на каждый вызов — замыкание остаётся Fn
+        async move {
+            let installer_name = format!("{artifact}-{full_ver}-installer.jar");
+            let installer_path = installers_dir.join(&installer_name);
+            let url = format!(
+                "{maven_base}/{group}/{artifact}/{}/{}",
+                urlencoding_seg(&full_ver),
+                urlencoding_seg(&installer_name)
+            );
+            download_file(&http, &url, &installer_path, "", &cancel).await?;
+            let short = if is_neo && !legacy_201 {
+                full_ver.clone()
+            } else {
+                full_ver.strip_prefix(&prefix_c).unwrap_or(&full_ver).to_string()
+            };
+            Ok::<_, AppError>((full_ver, short, installer_path))
+        }
+    };
+
+    let mut last_err = None;
+    for cand in &candidates {
+        match try_download(cand.clone()).await {
+            Ok(ok) => return Ok(ok),
+            Err(e) if e.is_cancelled() => return Err(e),
+            Err(e @ AppError::Http { status: 404, .. }) => last_err = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+
+    // Фолбэк: для версий с нестандартным хвостом вроде 1.9-12.16.1.1938-1.9.0 / 1.7.2-...-mc172
+    if !is_neo {
+        let meta_url = format!("{maven_base}/{group}/{artifact}/maven-metadata.xml");
+        if let Ok(xml) = request_text(http, &meta_url, Method::GET, None, None, Duration::from_secs(35), cancel).await {
+            let want = format!("{prefix}{base_short}");
+            if let Some(matched) = parse_maven_metadata_versions(&xml).into_iter().rev().find(|v| {
+                v == &want || v.strip_prefix(&want).map(|r| r.starts_with('-')).unwrap_or(false)
+            }) {
+                return try_download(matched).await;
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| AppError::Other(format!("Установщик {artifact} для {mc_version} не найден."))))
+}
+
 pub async fn get_loader_versions(http: &Client, loader: LoaderType, mc_version: &str, cancel: &CancellationToken) -> Result<Vec<LoaderVersionOption>, AppError> {
     if mc_version.is_empty() { return Ok(Vec::new()); }
     match loader {
@@ -506,14 +823,33 @@ pub async fn get_loader_versions(http: &Client, loader: LoaderType, mc_version: 
             if let Ok(xml) = xml_res {
                 let prefix = format!("{mc_version}-");
                 for full in parse_maven_metadata_versions(&xml).into_iter().rev() {
-                    if let Some(short) = full.strip_prefix(&prefix) && !short.is_empty() && seen.insert(short.to_string()) {
-                        list.push(LoaderVersionOption { version: short.to_string(), recommended: Some(rec_ver.as_deref() == Some(short)), latest: Some(lat_ver.as_deref() == Some(short)), stable: None });
+                    if let Some(short) = full.strip_prefix(&prefix)
+                        && !short.is_empty()
+                        && seen.insert(short.to_string())
+                    {
+                        list.push(LoaderVersionOption {
+                            version: short.to_string(),
+                            recommended: Some(matches_forge_promo(short, rec_ver.as_deref())),
+                            latest: Some(matches_forge_promo(short, lat_ver.as_deref())),
+                            stable: None,
+                        });
                     }
                 }
             }
             for cand in [rec_ver.as_deref(), lat_ver.as_deref()].into_iter().flatten() {
-                if seen.insert(cand.to_string()) {
-                    list.insert(0, LoaderVersionOption { version: cand.to_string(), recommended: Some(rec_ver.as_deref() == Some(cand)), latest: Some(lat_ver.as_deref() == Some(cand)), stable: None });
+                let already_present = list
+                    .iter()
+                    .any(|item| matches_forge_promo(&item.version, Some(cand)));
+                if !already_present && seen.insert(cand.to_string()) {
+                    list.insert(
+                        0,
+                        LoaderVersionOption {
+                            version: cand.to_string(),
+                            recommended: Some(rec_ver.as_deref() == Some(cand)),
+                            latest: Some(lat_ver.as_deref() == Some(cand)),
+                            stable: None,
+                        },
+                    );
                 }
             }
             Ok(list)
@@ -687,7 +1023,7 @@ fn spawn_installer_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(stre
 
 async fn run_installer_jar(java_exe: &str, installer_jar: &Path, args: &[&str], cwd: &Path, on_log: Option<Arc<dyn Fn(String) + Send + Sync>>) -> Result<(), AppError> {
     let mut cmd = Command::new(java_exe);
-    cmd.arg("-jar").arg(installer_jar).args(args).current_dir(cwd).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.arg("-Djava.awt.headless=true").arg("-jar").arg(installer_jar).args(args).current_dir(cwd).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     let mut child = cmd.spawn().map_err(|e| AppError::Other(e.to_string()))?;
@@ -792,15 +1128,155 @@ pub async fn install_loader(
         LoaderType::Forge | LoaderType::Neoforge => {
             let is_neo = loader == LoaderType::Neoforge;
             let legacy_201 = is_neo && mc_version == "1.20.1";
-            let prefix = format!("{mc_version}-");
-            let full_ver = if is_neo && !legacy_201 { chosen.clone() } else if chosen.starts_with(&prefix) { chosen.clone() } else { format!("{prefix}{chosen}") };
-            let short_ver = if is_neo && !legacy_201 { chosen.clone() } else { chosen.strip_prefix(&prefix).unwrap_or(&chosen).to_string() };
-            let (maven_base, group, artifact, label) = if is_neo { (NEOFORGE_MAVEN, "net/neoforged", if legacy_201 { "forge" } else { "neoforge" }, "NeoForge") } else { (FORGE_MAVEN, "net/minecraftforge", "forge", "Forge") };
-            let installer_name = format!("{artifact}-{full_ver}-installer.jar");
-            let installer_path = data_dir.join("downloads").join("installers").join(&installer_name);
-            let installer_url = format!("{maven_base}/{group}/{artifact}/{}/{}", urlencoding_seg(&full_ver), urlencoding_seg(&installer_name));
-            if let Some(cb) = emit { cb(RuntimeProgress { target: "loader".into(), key: key.clone(), stage: "installer-download".into(), message: l10n::f("rt.installer.download", &[("label", label.to_string()), ("ver", full_ver.clone())]), completed: None, total: None }); }
-            download_file(http, &installer_url, &installer_path, "", cancel).await?;
+            let (maven_base, group, artifact, label) = if is_neo {
+                (NEOFORGE_MAVEN, "net/neoforged", if legacy_201 { "forge" } else { "neoforge" }, "NeoForge")
+            } else {
+                (FORGE_MAVEN, "net/minecraftforge", "forge", "Forge")
+            };
+
+            if let Some(cb) = emit {
+                cb(RuntimeProgress {
+                    target: "loader".into(),
+                    key: key.clone(),
+                    stage: "installer-download".into(),
+                    message: l10n::f("rt.installer.download", &[("label", label.to_string()), ("ver", chosen.clone())]),
+                    completed: None,
+                    total: None,
+                });
+            }
+
+            let (full_ver, short_ver, installer_path) = download_forge_installer_resolved(
+                http,
+                data_dir,
+                maven_base,
+                group,
+                artifact,
+                mc_version,
+                &chosen,
+                is_neo,
+                legacy_201,
+                cancel,
+            )
+            .await?;
+
+            // Для Forge < 1.12.2 (и 1.12.2 < 2851) ставим напрямую из install_profile.json без запуска GUI-инсталлера
+            if !is_neo {
+                let inst_c = installer_path.clone();
+                let mc_c = mc_dir.clone();
+                let mc_ver_c = mc_version.to_string();
+                let legacy_plan = tokio::task::spawn_blocking(move || {
+                    extract_legacy_forge_from_installer(&inst_c, &mc_c, &mc_ver_c)
+                })
+                .await
+                .map_err(|e| AppError::Other(e.to_string()))?
+                .map_err(AppError::Other)?;
+
+                if let Some(plan) = legacy_plan {
+                    let lib_total = plan.libraries.len() as u64;
+                    if let Some(cb) = emit {
+                        cb(RuntimeProgress {
+                            target: "loader".into(),
+                            key: key.clone(),
+                            stage: "libraries".into(),
+                            message: l10n::f("rt.lib.check", &[("total", lib_total.to_string())]),
+                            completed: Some(0),
+                            total: Some(lib_total),
+                        });
+                    }
+                    let done_cnt = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                    let (http_c, libs_dir, emit_c, key_c, cancel_c) = (
+                        http.clone(),
+                        mc_dir.join("libraries"),
+                        emit.cloned(),
+                        key.clone(),
+                        cancel.clone(),
+                    );
+                    run_pool(plan.libraries, 6, cancel, move |lib, _| {
+                        let (http_c, libs_dir, emit_c, key_c, done_cnt, cancel_c) = (
+                            http_c.clone(),
+                            libs_dir.clone(),
+                            emit_c.clone(),
+                            key_c.clone(),
+                            done_cnt.clone(),
+                            cancel_c.clone(),
+                        );
+                        async move {
+                            let dest = resolve_safe_sub_path(&libs_dir, &lib.rel_path).map_err(AppError::Other)?;
+                            download_from_candidates(&http_c, &lib.urls, &dest, lib.sha1.as_deref(), &cancel_c)
+                                .await
+                                .map_err(|e| {
+                                    if e.is_cancelled() {
+                                        e
+                                    } else {
+                                        AppError::Other(format!("Библиотека Forge {}: {e}", lib.coords))
+                                    }
+                                })?;
+                            let done = done_cnt.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                            if let Some(cb) = emit_c {
+                                cb(RuntimeProgress {
+                                    target: "loader".into(),
+                                    key: key_c,
+                                    stage: "libraries".into(),
+                                    message: l10n::f(
+                                        "rt.lib.progress",
+                                        &[("done", done.to_string()), ("total", lib_total.to_string())],
+                                    ),
+                                    completed: Some(done),
+                                    total: Some(lib_total),
+                                });
+                            }
+                            Ok(())
+                        }
+                    })
+                    .await?;
+
+                    let version_dir = resolve_safe_sub_path(&mc_dir.join("versions"), &plan.target_id)
+                        .map_err(AppError::Other)?;
+                    fs::create_dir_all(&version_dir)?;
+                    fs::write(
+                        version_dir.join(format!("{}.json", plan.target_id)),
+                        serde_json::to_string_pretty(&plan.version_json).unwrap_or_default(),
+                    )?;
+
+                    if let Some(cb) = emit {
+                        cb(RuntimeProgress {
+                            target: "loader".into(),
+                            key,
+                            stage: "done".into(),
+                            message: l10n::f(
+                                "rt.loader.done",
+                                &[
+                                    ("label", label.to_string()),
+                                    ("ver", short_ver.clone()),
+                                    ("mc", mc_version.to_string()),
+                                ],
+                            ),
+                            completed: Some(lib_total),
+                            total: Some(lib_total),
+                        });
+                    }
+                    let clean_loader_ver = {
+                        let v = short_ver
+                            .strip_prefix(&format!("{mc_version}-"))
+                            .unwrap_or(&short_ver);
+                        v.strip_suffix(&format!("-{mc_version}"))
+                            .unwrap_or(v)
+                            .to_string()
+                    };
+                
+                    return Ok(InstalledLoaderInfo {
+                        id: plan.target_id,
+                        loader_type: LoaderType::Forge,
+                        minecraft_version: mc_version.to_string(),
+                        loader_version: clean_loader_ver,
+                        java_major_version: java_major,
+                        path: version_dir.to_string_lossy().into_owned(),
+                        complete: true,
+                    });
+                }
+            }
+
+            // Современный установщик Forge (1.12.2-2851+, 1.13+) и NeoForge
             let installer_java = if !is_neo && java_info.major_version < 17 {
                 resolve_java_for_major(data_dir, 17, custom_java_paths)
                     .or_else(|| resolve_java_for_major(data_dir, 21, custom_java_paths))
@@ -809,21 +1285,62 @@ pub async fn install_loader(
             } else {
                 java_info.java_path.clone()
             };
-            if let Some(cb) = emit { cb(RuntimeProgress { target: "loader".into(), key: key.clone(), stage: "installer-run".into(), message: l10n::f("rt.installer.run", &[("label", label.to_string()), ("ver", full_ver.clone())]), completed: None, total: None }); }
+            if let Some(cb) = emit {
+                cb(RuntimeProgress {
+                    target: "loader".into(),
+                    key: key.clone(),
+                    stage: "installer-run".into(),
+                    message: l10n::f("rt.installer.run", &[("label", label.to_string()), ("ver", full_ver.clone())]),
+                    completed: None,
+                    total: None,
+                });
+            }
             ensure_launcher_profiles_json(&mc_dir)?;
             let before = snapshot_version_mtimes(&mc_dir);
             let mc_dir_str = mc_dir.to_string_lossy().into_owned();
             let log_cb = emit.cloned().map(|cb| {
                 let k = key.clone();
-                Arc::new(move |line: String| cb(RuntimeProgress { target: "loader".into(), key: k.clone(), stage: "installer-run".into(), message: format!("{label}: {line}"), completed: None, total: None })) as Arc<dyn Fn(String) + Send + Sync>
+                Arc::new(move |line: String| {
+                    cb(RuntimeProgress {
+                        target: "loader".into(),
+                        key: k.clone(),
+                        stage: "installer-run".into(),
+                        message: format!("{label}: {line}"),
+                        completed: None,
+                        total: None,
+                    })
+                }) as Arc<dyn Fn(String) + Send + Sync>
             });
             run_installer_jar(&installer_java, &installer_path, &["--installClient", &mc_dir_str], &mc_dir, log_cb).await?;
             let mut installed = find_matching_installed_loader(data_dir, mc_version, loader, Some(&short_ver), None);
-            if installed.is_none() && let Some(new_id) = find_newly_written_version(&mc_dir, &before, mc_version) {
+            if installed.is_none()
+                && let Some(new_id) = find_newly_written_version(&mc_dir, &before, mc_version)
+            {
                 installed = list_installed_loaders(data_dir).into_iter().find(|x| x.id == new_id);
             }
-            let info = installed.ok_or_else(|| AppError::Other(l10n::f("rt.installer.noProfile", &[("label", label.to_string()), ("ver", full_ver.clone())])))?;
-            if let Some(cb) = emit { cb(RuntimeProgress { target: "loader".into(), key, stage: "done".into(), message: l10n::f("rt.loader.done", &[("label", label.to_string()), ("ver", short_ver.clone()), ("mc", mc_version.to_string())]), completed: None, total: None }); }
+            let info = installed.ok_or_else(|| {
+                AppError::Other(l10n::f(
+                    "rt.installer.noProfile",
+                    &[("label", label.to_string()), ("ver", full_ver.clone())],
+                ))
+            })?;
+            if let Some(cb) = emit {
+                cb(RuntimeProgress {
+                    target: "loader".into(),
+                    key,
+                    stage: "done".into(),
+                    message: l10n::f(
+                        "rt.loader.done",
+                        &[
+                            ("label", label.to_string()),
+                            ("ver", short_ver.clone()),
+                            ("mc", mc_version.to_string()),
+                        ],
+                    ),
+                    completed: None,
+                    total: None,
+                });
+            }
             Ok(info)
         }
         LoaderType::Vanilla => unreachable!(),
@@ -835,31 +1352,105 @@ fn has_library_containing(libraries: Option<&Value>, token: &str) -> bool {
 }
 
 pub fn list_installed_loaders(data_dir: &Path) -> Vec<InstalledLoaderInfo> {
-    let Ok(rd) = fs::read_dir(get_minecraft_dir(data_dir).join("versions")) else { return Vec::new(); };
-    let dirs: Vec<(String, PathBuf)> = rd.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).collect();
-    let installed_ids: HashSet<String> = dirs.iter().map(|(n, _)| n.clone()).collect();
+    let mc_dir = get_minecraft_dir(data_dir);
+    let Ok(rd) = fs::read_dir(mc_dir.join("versions")) else { return Vec::new(); };
+    let dirs: Vec<(String, PathBuf)> = rd.flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .collect();
+    let mut installed_ids: HashSet<String> = dirs.iter().map(|(n, _)| n.clone()).collect();
     let mut result = Vec::new();
-    for (dir_name, dir_path) in dirs {
-        let Ok(json) = fs::read_to_string(dir_path.join(format!("{dir_name}.json"))).ok().and_then(|r| serde_json::from_str::<Value>(&r).ok()).ok_or(()) else { continue };
-        let id = json.get("id").and_then(|v| v.as_str()).map(str::to_owned).unwrap_or_else(|| dir_name.clone());
-        let inherits_from = json.get("inheritsFrom").and_then(|v| v.as_str()).unwrap_or("");
-        let main_class = json.get("mainClass").and_then(|v| v.as_str()).unwrap_or("");
-        let libs = json.get("libraries");
+
+    for (mut dir_name, mut dir_path) in dirs {
+        let Ok(raw) = fs::read_to_string(dir_path.join(format!("{dir_name}.json"))) else { continue };
+        let Ok(mut json) = serde_json::from_str::<Value>(&raw) else { continue };
+
+        let mut id = json.get("id").and_then(|v| v.as_str()).map(str::to_owned).unwrap_or_else(|| dir_name.clone());
+        let inherits_from = json.get("inheritsFrom").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let main_class   = json.get("mainClass").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let mc_args      = json.get("minecraftArguments").and_then(|v| v.as_str()).unwrap_or("").to_string();
+
+        // Пре-читаем флаги ДО мутации json, чтобы не держать заимствование
+        let has_fabric_lib   = has_library_containing(json.get("libraries"), "fabric-loader");
+        let has_neoforge_lib = has_library_containing(json.get("libraries"), "net.neoforged");
+        let has_forge_lib    = has_library_containing(json.get("libraries"), "net.minecraftforge:forge")
+                            || has_library_containing(json.get("libraries"), "net.minecraftforge:fml");
+
+        let mut mc_ver     = if !inherits_from.is_empty() { inherits_from.clone() } else { id.clone() };
         let mut loader_type = LoaderType::Vanilla;
-        let mut mc_ver = if !inherits_from.is_empty() { inherits_from.to_string() } else { id.clone() };
-        let mut loader_ver = id.clone();
-        if id.starts_with("fabric-loader-") || main_class.contains("fabricmc") || has_library_containing(libs, "fabric-loader") {
+        let mut loader_ver  = id.clone();
+        let id_lower = id.to_ascii_lowercase();
+
+        if id.starts_with("fabric-loader-") || main_class.contains("fabricmc") || has_fabric_lib {
             loader_type = LoaderType::Fabric;
-            if let Some(rest) = id.strip_prefix("fabric-loader-") && let Some((lv, mv)) = rest.rsplit_once('-') { loader_ver = lv.to_string(); if inherits_from.is_empty() { mc_ver = mv.to_string(); } }
-        } else if id.contains("neoforge") || has_library_containing(libs, "net.neoforged") {
+            if let Some(rest) = id.strip_prefix("fabric-loader-")
+                && let Some((lv, mv)) = rest.rsplit_once('-')
+            {
+                loader_ver = lv.to_string();
+                if inherits_from.is_empty() { mc_ver = mv.to_string(); }
+            }
+        } else if id_lower.contains("neoforge") || has_neoforge_lib {
             loader_type = LoaderType::Neoforge;
-            if let Some(lv) = id.strip_prefix("neoforge-") { loader_ver = lv.to_string(); }
-            else if let Some((mv, lv)) = id.split_once("-forge-").or_else(|| id.split_once("-neoforge-")) { if inherits_from.is_empty() { mc_ver = mv.to_string(); } loader_ver = lv.to_string(); }
-        } else if id.contains("-forge-") || main_class.contains("minecraftforge") || main_class.contains("cpw.mods") {
+            if let Some(lv) = id.strip_prefix("neoforge-") {
+                loader_ver = lv.to_string();
+            } else if let Some((mv, lv)) = id.split_once("-forge-").or_else(|| id.split_once("-neoforge-")) {
+                if inherits_from.is_empty() { mc_ver = mv.to_string(); }
+                loader_ver = lv.to_string();
+            }
+        } else if id_lower.contains("-forge")
+            || main_class.contains("minecraftforge")
+            || main_class.contains("cpw.mods")
+            || has_forge_lib
+            || mc_args.contains("FMLTweaker")
+        {
             loader_type = LoaderType::Forge;
-            if let Some((mv, lv)) = id.split_once("-forge-") { if inherits_from.is_empty() { mc_ver = mv.to_string(); } loader_ver = lv.to_string(); }
+            if let Some(pos) = id_lower.find("-forge") {
+                let mv = &id[..pos];
+                let rest = &id[pos + "-forge".len()..];
+                let rest = rest.strip_prefix('-').unwrap_or(rest);
+                if inherits_from.is_empty() && !mv.is_empty() { mc_ver = mv.to_string(); }
+                // Срезаем и ведущий, и хвостовой -{mc_ver}
+                let lv = rest.strip_prefix(&format!("{mc_ver}-")).unwrap_or(rest);
+                let lv = lv.strip_suffix(&format!("-{mc_ver}")).unwrap_or(lv);
+                if !lv.is_empty() { loader_ver = lv.to_string(); }
+            }
         }
-        let complete = if loader_type == LoaderType::Vanilla { dir_path.join(format!("{dir_name}.jar")).exists() } else { installed_ids.contains(&mc_ver) };
+
+        // === Авто-миграция legacy Forge: 1.7.10-Forge10.13.4.1614-1.7.10
+        //     → папка/файл/`id` = 1.7.10-forge-10.13.4.1614 ===
+        if loader_type == LoaderType::Forge && !mc_ver.is_empty() {
+            let normalized = normalize_legacy_forge_id(&id, &mc_ver);
+            if normalized != id {
+                let new_dir = mc_dir.join("versions").join(&normalized);
+                if !new_dir.exists() {
+                    if let Some(obj) = json.as_object_mut() {
+                        obj.insert("id".into(), Value::String(normalized.clone()));
+                    }
+                    let old_json = dir_path.join(format!("{dir_name}.json"));
+                    let new_json_in_old_dir = dir_path.join(format!("{normalized}.json"));
+                    let migrated = old_json.exists()
+                        && fs::rename(&old_json, &new_json_in_old_dir).is_ok()
+                        && serde_json::to_string_pretty(&json)
+                            .ok()
+                            .and_then(|pretty| fs::write(&new_json_in_old_dir, pretty).ok())
+                            .is_some()
+                        && fs::rename(&dir_path, &new_dir).is_ok();
+                    if migrated {
+                        installed_ids.remove(&dir_name);
+                        installed_ids.insert(normalized.clone());
+                        id = normalized.clone();
+                        dir_name = normalized;
+                        dir_path = new_dir;
+                    }
+                }
+            }
+        }
+
+        let complete = if loader_type == LoaderType::Vanilla {
+            dir_path.join(format!("{dir_name}.jar")).exists()
+        } else {
+            installed_ids.contains(&mc_ver)
+        };
         let java_major = json.get("javaVersion").and_then(|j| j.get("majorVersion")).and_then(|v| v.as_u64()).map(|n| n as u32).unwrap_or_else(|| infer_java_major_from_mc_version(&mc_ver));
         result.push(InstalledLoaderInfo { id, loader_type, minecraft_version: mc_ver, loader_version: loader_ver, java_major_version: java_major, path: dir_path.to_string_lossy().into_owned(), complete });
     }
@@ -886,7 +1477,10 @@ pub fn find_matching_installed_loader(data_dir: &Path, mc_version: &str, loader_
         if loader_type == LoaderType::Vanilla { return true; }
         let Some(st) = short_target.filter(|s| !s.is_empty()) else { return true; };
         let full_target = loader_version.unwrap_or(st);
-        item.loader_version == st || item.loader_version == full_target || item.loader_version.ends_with(&format!("-{st}")) || item.id.contains(st)
+        item.loader_version == st
+            || item.loader_version == full_target
+            || forge_base_version(&item.loader_version) == forge_base_version(st)
+            || item.loader_version.ends_with(&format!("-{st}"))
     }).cloned()
 }
 
@@ -982,64 +1576,105 @@ pub async fn launch_minecraft_instance(
     let natives_empty = !natives_dir.exists() || fs::read_dir(&natives_dir).map(|mut r| r.next().is_none()).unwrap_or(true);
     fs::create_dir_all(&natives_dir)?;
     let (mut seen_libs, mut resolved_jars, mut missing_libs, mut pending_natives) = (
-        HashMap::<String, (usize, Option<(Vec<u32>, bool)>)>::new(),
+    HashMap::<String, (usize, Option<(Vec<u32>, bool)>)>::new(),
         Vec::<PathBuf>::new(),
-        Vec::new(),
+        Vec::<(Vec<String>, PathBuf, bool)>::new(),
         Vec::new(),
     );
     for src in [Some(&child_json), parent_json.as_ref()].into_iter().flatten() {
         if let Some(libs) = src.get("libraries").and_then(|v| v.as_array()) {
             for lib in libs {
-                if !is_rule_group_allowed(lib.get("rules").and_then(|r| r.as_array())) { continue; }
+                if !is_rule_group_allowed(lib.get("rules").and_then(|r| r.as_array()))
+                    || !is_legacy_lib_client_required(lib)
+                {
+                    continue;
+                }
                 let coords = lib.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let dedupe_key = if !coords.is_empty() { library_dedupe_key(coords) } else { lib.to_string() };
                 let art = lib.get("downloads").and_then(|d| d.get("artifact"));
-                let rel_path = art.and_then(|a| a.get("path")).and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| if coords.is_empty() { String::new() } else { maven_coords_to_path(coords) });
+                let rel_path = art
+                    .and_then(|a| a.get("path"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| if coords.is_empty() { String::new() } else { maven_coords_to_path(coords) });
+
                 if !rel_path.is_empty() && lib.get("natives").is_none() {
                     let jar_dest = resolve_safe_sub_path(&libs_dir, &rel_path).map_err(AppError::Other)?;
                     let ver_key = parse_log4j_ver_key(coords);
+
                     if let Some((idx, prev_ver)) = seen_libs.get(&dedupe_key).cloned() {
                         // Если это log4j и в parent версия новее — заменяем уязвимую версию из child
                         if let (Some(new_v), Some(old_v)) = (&ver_key, &prev_ver)
                             && new_v > old_v
                         {
-                            if !jar_dest.exists() && let Some(url) = art.and_then(|a| a.get("url")).and_then(|v| v.as_str()) {
-                                missing_libs.push((url.to_string(), jar_dest.clone(), false));
+                            if !jar_dest.exists() {
+                                missing_libs.push((
+                                    legacy_library_candidate_urls(lib, &rel_path),
+                                    jar_dest.clone(),
+                                    false,
+                                ));
                             }
                             resolved_jars[idx] = jar_dest;
                             seen_libs.insert(dedupe_key, (idx, ver_key));
                         }
                     } else {
-                        if !jar_dest.exists() && let Some(url) = art.and_then(|a| a.get("url")).and_then(|v| v.as_str()) {
-                            missing_libs.push((url.to_string(), jar_dest.clone(), false));
+                        if !jar_dest.exists() {
+                            missing_libs.push((
+                                legacy_library_candidate_urls(lib, &rel_path),
+                                jar_dest.clone(),
+                                false,
+                            ));
                         }
                         let idx = resolved_jars.len();
                         resolved_jars.push(jar_dest);
                         seen_libs.insert(dedupe_key, (idx, ver_key));
                     }
                 }
+
                 if let Some(nat_key_raw) = lib.get("natives").and_then(|n| n.get(os_key)).and_then(|v| v.as_str()) {
                     let rk = nat_key_raw.replace("${arch}", if cfg!(target_arch = "x86") { "32" } else { "64" });
-                    if let Some(nat) = lib.get("downloads").and_then(|d| d.get("classifiers")).and_then(|c| c.get(&rk)) && let Some(rel) = nat.get("path").and_then(|v| v.as_str()) {
+                    if let Some(nat) = lib
+                        .get("downloads")
+                        .and_then(|d| d.get("classifiers"))
+                        .and_then(|c| c.get(&rk))
+                        && let Some(rel) = nat.get("path").and_then(|v| v.as_str())
+                    {
                         let dest = resolve_safe_sub_path(&libs_dir, rel).map_err(AppError::Other)?;
-                        if !dest.exists() { if let Some(url) = nat.get("url").and_then(|v| v.as_str()) { missing_libs.push((url.to_string(), dest, true)); } }
-                        else if natives_empty { pending_natives.push(dest); }
+                        if !dest.exists() {
+                            if let Some(url) = nat.get("url").and_then(|v| v.as_str()) {
+                                missing_libs.push((vec![url.to_string()], dest, true));
+                            }
+                        } else if natives_empty {
+                            pending_natives.push(dest);
+                        }
                     }
                 }
             }
         }
     }
     if !missing_libs.is_empty() {
-        let _ = app.emit("game:log", json!({ "instanceId": args.instance_id, "line": l10n::f("rt.libs.backfill", &[("n", missing_libs.len().to_string())]) }));
+        let _ = app.emit(
+            "game:log",
+            json!({
+                "instanceId": args.instance_id,
+                "line": l10n::f("rt.libs.backfill", &[("n", missing_libs.len().to_string())])
+            }),
+        );
         let (http_c, nat_c, cancel_c) = (http.clone(), natives_dir.clone(), cancel.clone());
-        run_pool(missing_libs, 6, cancel, move |(url, dest, is_nat), _| {
+        run_pool(missing_libs, 6, cancel, move |(urls, dest, is_nat), _| {
             let (http_c, nat_c, cancel_c) = (http_c.clone(), nat_c.clone(), cancel_c.clone());
             async move {
-                download_file(&http_c, &url, &dest, "", &cancel_c).await?;
-                if is_nat { tokio::task::spawn_blocking(move || extract_natives_jar_sync(&dest, &nat_c)).await.map_err(|e| AppError::Other(e.to_string()))?.map_err(AppError::Other)?; }
+                download_from_candidates(&http_c, &urls, &dest, None, &cancel_c).await?;
+                if is_nat {
+                    tokio::task::spawn_blocking(move || extract_natives_jar_sync(&dest, &nat_c))
+                        .await
+                        .map_err(|e| AppError::Other(e.to_string()))?
+                        .map_err(AppError::Other)?;
+                }
                 Ok(())
             }
-        }).await?;
+        })
+        .await?;
     }
     for nj in pending_natives {
         let n_clone = natives_dir.clone();

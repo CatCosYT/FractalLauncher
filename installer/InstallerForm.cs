@@ -124,7 +124,7 @@ public sealed class InstallerForm : Form
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
 
         _appVersion = string.IsNullOrWhiteSpace(infoVer)
-            ? "0.6.3"
+            ? "0.6.4"
             : infoVer.Split('+')[0];
 
         Log.Info($"InstallerForm: mode={(isUninstall ? "uninstall" : "install")}, version={_appVersion}, uninstallTarget={_uninstallTargetDir}");

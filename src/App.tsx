@@ -2311,7 +2311,7 @@ export default function App() {
 												{instViewMenuOpen && <div className="cat-menu cat-view-menu"><button type="button" className={instancesView === "tiles" ? "active" : ""} onClick={() => changeInstancesView("tiles")}><span className="cat-menu-label"><LayoutGrid size={14} />{tr("view.tiles")}</span>{instancesView === "tiles" && <Check size={14} />}</button><button type="button" className={instancesView === "table" ? "active" : ""} onClick={() => changeInstancesView("table")}><span className="cat-menu-label"><Table size={14} />{tr("view.table")}</span>{instancesView === "table" && <Check size={14} />}</button><button type="button" className={instancesView === "list" ? "active" : ""} onClick={() => changeInstancesView("list")}><span className="cat-menu-label"><List size={14} />{tr("view.list")}</span>{instancesView === "list" && <Check size={14} />}</button></div>}
 											</div>
 										</div>
-										<button className="ghost-btn" disabled={importingZip} onClick={handleImportModpack}><Upload size={15} />{tr("profiles.import")}</button>
+										<button className="ghost-btn" disabled={importingZip} onClick={handleImportModpack}><Download size={15} />{tr("profiles.import")}</button>
 										<button className="primary" onClick={openCreateModal}><Plus size={16} />{tr("profiles.create")}</button>
 									</div>
 								</div>
@@ -2359,7 +2359,7 @@ export default function App() {
 										))}</div>
 									)
 								) : (
-									<div className="empty"><FolderOpen size={30} /><b>{instSearchFilter.trim() ? tr("profiles.noSearchMatch") : tr("profiles.empty.title")}</b><span>{instSearchFilter.trim() ? tr("profiles.noSearchMatch") : tr("profiles.empty.text")}</span>{!instSearchFilter.trim() && <div className="hero-buttons"><button className="primary" onClick={openCreateModal}><Plus size={15} />{tr("profiles.empty.first")}</button><button className="ghost-btn cat-side-act" disabled={importingZip} onClick={handleImportModpack}><Upload size={14} />{tr("profiles.import")}</button></div>}</div>
+									<div className="empty"><FolderOpen size={30} /><b>{instSearchFilter.trim() ? tr("profiles.noSearchMatch") : tr("profiles.empty.title")}</b><span>{instSearchFilter.trim() ? tr("profiles.noSearchMatch") : tr("profiles.empty.text")}</span>{!instSearchFilter.trim() && <div className="hero-buttons"><button className="primary" onClick={openCreateModal}><Plus size={15} />{tr("profiles.empty.first")}</button><button className="ghost-btn cat-side-act" disabled={importingZip} onClick={handleImportModpack}><Download size={14} />{tr("profiles.import")}</button></div>}</div>
 								)}
 							</div>
 						);
@@ -2423,7 +2423,7 @@ export default function App() {
 										<div className="profile-section">
 											<div className="section-toolbar">
 												<div className="searchbox compact-search"><Search size={15} /><input ref={modSearchRef} value={modSearchFilter} onChange={e => setModSearchFilter(e.target.value)} placeholder={tr("profile.mods.search")} />{modSearchFilter ? <button type="button" className="search-clear" onClick={() => setModSearchFilter("")} title={tr("common.clear")}><X size={13} /></button> : <span className="search-kbd">Ctrl K</span>}</div>
-												<button className="ghost-btn" onClick={() => handleImportAsset("mods")}><Upload size={14} />{tr("profile.mods.addJar")}</button>
+												<button className="ghost-btn" onClick={() => handleImportAsset("mods")}><Download size={14} />{tr("profile.mods.addJar")}</button>
 												<button className="download-btn" disabled={checkingUpdates || profileMods.length === 0} onClick={handleCheckModUpdates}><RefreshCw size={14} className={checkingUpdates ? "spin-icon" : ""} />{checkingUpdates ? tr("profile.mods.checking") : tr("profile.mods.check")}</button>
 												<button className="ghost-btn" onClick={() => openFolder(profileInstance.id, "mods")}><FolderCog size={14} />{tr("profile.mods.folder")}</button>
 											</div>
@@ -2452,7 +2452,7 @@ export default function App() {
 											<div className="profile-section">
 												<div className="section-toolbar">
 													<div className="searchbox compact-search"><Search size={15} /><input ref={assetSearchRef} value={assetSearchFilter} onChange={e => setAssetSearchFilter(e.target.value)} placeholder={tr("profile.assets.search")} />{assetSearchFilter ? <button type="button" className="search-clear" onClick={() => setAssetSearchFilter("")} title={tr("common.clear")}><X size={13} /></button> : <span className="search-kbd">Ctrl K</span>}</div>
-													<button className="download-btn" onClick={() => handleImportAsset(profileTab)}><Upload size={14} />{isRp ? tr("profile.rp.add") : tr("profile.sh.add")}</button>
+													<button className="download-btn" onClick={() => handleImportAsset(profileTab)}><Download size={14} />{isRp ? tr("profile.rp.add") : tr("profile.sh.add")}</button>
 													<button className="ghost-btn" onClick={() => openAddContentBrowser(isRp ? "resourcepacks" : "shaders")}><Search size={14} />{tr("catalog.search")}</button>
 													<button className="ghost-btn" onClick={() => openFolder(profileInstance.id, profileTab)}><FolderOpen size={14} />{tr("common.folder")} {profileTab}</button>
 												</div>
@@ -2657,7 +2657,7 @@ export default function App() {
 									<button type="button" onClick={() => searchCatalog({ append: false })}>{tr("common.search")}</button>
 								</div>
 								{kind === "modpacks" ? (
-									<button className="ghost-btn cat-side-act" disabled={importingZip} onClick={handleImportModpack}><Upload size={14} />{tr("catalog.importZip")}</button>
+									<button className="ghost-btn cat-side-act" disabled={importingZip} onClick={handleImportModpack}><Download size={14} />{tr("catalog.importZip")}</button>
 								) : (
 									<div className="catalog-profile-picker cat-profile-picker"><span>{tr("catalog.target")}</span><select value={targetInstanceId} onChange={e => setTargetInstanceId(e.target.value)} disabled={instances.length === 0}>{instances.length ? instances.map(inst => <option key={inst.id} value={inst.id}>{inst.meta?.name || inst.name}</option>) : <option value="">{tr("catalog.noProfiles")}</option>}</select></div>
 								)}
