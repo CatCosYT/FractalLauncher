@@ -1712,7 +1712,23 @@ export default function App() {
 	const fmtPlayTime = (sec?: number) => { if (!sec || sec <= 0) return tr("units.zero"); if (sec < 60) return tr("units.sec", { n: sec }); const m = Math.floor(sec / 60), h = Math.floor(m / 60); return h > 0 ? tr("units.hour", { h, m: m % 60 }) : tr("units.min", { n: m }); };
 	const fmtLastPlayed = (iso?: string) => { if (!iso) return tr("common.never"); const d = new Date(iso); if (Number.isNaN(d.getTime())) return tr("common.never"); const now = new Date(), ts = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(), ds = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(), hm = d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }); if (ds === ts) return tr("units.today", { time: hm }); if (ds === ts - 86_400_000) return tr("units.yesterday", { time: hm }); return `${d.toLocaleDateString(locale)}, ${hm}`; };
 
-	async function refreshInstances() { try { const list = await window.launcher.listInstances(); setInstances(list); setTargetInstanceId(prev => (prev && list.some(x => x.id === prev) ? prev : list[0]?.id || "")); } catch {} }
+	async function refreshInstances() {
+		try {
+			const list = await window.launcher.listInstances();
+			setInstances(list);
+			setTargetInstanceId(prev => (prev && list.some(x => x.id === prev) ? prev : list[0]?.id || ""));
+			if (activeProfileIdRef.current) {
+				const cur = list.find(x => x.id === activeProfileIdRef.current);
+				if (cur) {
+					setProfileInstance(prev =>
+						prev && prev.id === cur.id && prev.running !== cur.running
+							? { ...prev, running: cur.running }
+							: prev
+					);
+				}
+			}
+		} catch {}
+	}
 	async function refreshRuntimeData() { try { const [javas, loaders] = await Promise.all([window.launcher.listJavaRuntimes(), window.launcher.listInstalledLoaders()]); setJavaList(javas); setInstalledLoaders(loaders); } catch {} }
 	async function loadMcVersions() { try { const res = await window.launcher.getMinecraftVersions(); if (res?.versions?.length) setMcVersions(res.versions.map(v => v.id)); } catch {} }
 	async function fetchLoaderVersions(loader: LoaderType, mcVer: string, setOpts: (v: LoaderVersionOption[]) => void, setSel: (v: string) => void, setBusy: (b: boolean) => void) { setBusy(true); setOpts([]); setSel(""); try { const list = await window.launcher.getLoaderVersions({ loader, mcVersion: mcVer }); setOpts(list); setSel((list.find(x => x.recommended) || list[0])?.version || ""); } catch { setOpts([]); } finally { setBusy(false); } }
@@ -1817,16 +1833,46 @@ export default function App() {
 	}
 
 	async function handleLaunchGame(inst: InstalledInstance) {
-		if (launchingIds.includes(inst.id)) return; setLaunchingIds(prev => [...prev, inst.id]); setGameLogs(prev => ({ ...prev, [inst.id]: [] }));
-		try { await window.launcher.launchGame(inst.id); await refreshInstances(); await refreshRuntimeData(); if (activeProfileId === inst.id) await loadProfileContent(inst.id, true); if (autoOpenLogs && activeProfileIdRef.current === inst.id) setProfileTab("logs"); }
-		catch (e: any) { setLaunchingIds(prev => prev.filter(id => id !== inst.id)); triggerError(e.message || tr("profiles.launchFailed")); }
-		finally { if (!activeRuntimeTask) setRuntimeProgress(null); }
+		if (launchingIds.includes(inst.id)) return;
+		setLaunchingIds(prev => (prev.includes(inst.id) ? prev : [...prev, inst.id]));
+		setGameLogs(prev => ({ ...prev, [inst.id]: [] }));
+		try {
+			await window.launcher.launchGame(inst.id);
+			if (autoOpenLogs && activeProfileIdRef.current === inst.id) setProfileTab("logs");
+		} catch (e: any) {
+			triggerError(e.message || tr("profiles.launchFailed"));
+		} finally {
+			setLaunchingIds(prev => prev.filter(id => id !== inst.id));
+			await refreshInstances();
+			await refreshRuntimeData();
+			if (activeProfileIdRef.current === inst.id) await loadProfileContent(inst.id, true);
+			if (!activeRuntimeTask) setRuntimeProgress(null);
+		}
 	}
 
 	async function handleStopGame(inst: InstalledInstance) {
-		try { await window.launcher.stopGame(inst.id); await refreshInstances(); if (activeProfileId === inst.id) await loadProfileContent(inst.id, true); }
-		catch (e: any) { triggerError(e.message || tr("profiles.stopFailed")); }
+		try {
+			await window.launcher.stopGame(inst.id);
+		} catch (e: any) {
+			triggerError(e.message || tr("profiles.stopFailed"));
+		} finally {
+			setLaunchingIds(prev => prev.filter(id => id !== inst.id));
+			await refreshInstances();
+			if (activeProfileIdRef.current === inst.id) await loadProfileContent(inst.id, true);
+		}
 	}
+
+	const hasRunningInstance = useMemo(
+		() => instances.some(x => x.running) || Boolean(profileInstance?.running),
+		[instances, profileInstance?.running]
+	);
+	useEffect(() => {
+		if (!hasRunningInstance) return;
+		const timer = window.setInterval(() => {
+			void refreshInstances();
+		}, 3000);
+		return () => window.clearInterval(timer);
+	}, [hasRunningInstance]);
 
 	function handleCatalogImgError(
 		e: React.SyntheticEvent<HTMLImageElement>,

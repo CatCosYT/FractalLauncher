@@ -13,7 +13,9 @@ function makeListener<T>(eventName: string, cb: (payload: T) => void): () => voi
 			if (cancelled) fn();
 			else unlisten = fn;
 		})
-		.catch(() => {});
+		.catch(err => {
+			console.error(`[tauriBridge] listen("${eventName}") failed:`, err);
+		});
 	return () => {
 		cancelled = true;
 		unlisten?.();

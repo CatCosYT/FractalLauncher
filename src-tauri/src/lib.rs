@@ -1828,8 +1828,18 @@ fn runtime_open_folder(app: AppHandle, state: State<'_, AppState>, args: OpenRun
 
 #[tauri::command]
 fn game_stop(state: State<'_, AppState>, instance_id: String) -> StopResult {
-	let tx = state.running_games.lock().ok().and_then(|mut m| m.remove(&instance_id));
-	if let Some(sender) = tx { let _ = sender.send(()); StopResult { stopped: true } } else { StopResult { stopped: false } }
+	let stopped = match state.running_games.lock() {
+		Ok(mut m) => {
+			if let Some(sender) = m.remove(&instance_id) {
+				let _ = sender.send(());
+				true
+			} else {
+				false
+			}
+		}
+		Err(_) => false,
+	};
+	StopResult { stopped }
 }
 
 #[tauri::command]
