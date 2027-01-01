@@ -13,7 +13,9 @@ function makeListener<T>(eventName: string, cb: (payload: T) => void): () => voi
 			if (cancelled) fn();
 			else unlisten = fn;
 		})
-		.catch(() => {});
+		.catch(err => {
+			console.error(`[tauriBridge] listen("${eventName}") failed:`, err);
+		});
 	return () => {
 		cancelled = true;
 		unlisten?.();
@@ -63,6 +65,8 @@ const api: LauncherAPI = {
 	getPaths: () => invoke("settings_get_paths"),
 	setPaths: args => invoke("settings_set_paths", { args }),
 	resetPaths: () => invoke("settings_reset_paths"),
+
+	onTrayNavigate: cb => makeListener("tray:navigate", cb),
 
 	msaGetState: () => invoke("msa_get_state"),
 	msaOpenBrowserAndWait: () => invoke("msa_open_browser_and_wait"),

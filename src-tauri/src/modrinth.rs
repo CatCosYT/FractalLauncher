@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use futures_util::future::join_all;
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
 use regex::Regex;
 use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
@@ -18,11 +18,32 @@ use zip::ZipArchive;
 use crate::runtime::is_zip_symlink;
 use crate::utils::{
 	AppError, download_file, file_matches_sha1, file_matches_sha512, normalize_archive_path,
-	request_json, resolve_safe_sub_path, run_pool, safe_name,
+	request_json, resolve_safe_sub_path, run_pool, safe_file_name,
 };
 
 const MODRINTH_API: &str = "https://api.modrinth.com/v2";
 const MAX_MRPACK_INDEX_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Path-segment encoding: keep unreserved `-`, `_`, `.`, `~` unencoded
+/// (as required by RFC 3986 for path segments). Everything else that could
+/// be dangerous in a URL path segment is percent-encoded.
+const PATH_SEG_ENCODE_SET: &AsciiSet = &CONTROLS
+	.add(b' ')
+	.add(b'"')
+	.add(b'#')
+	.add(b'%')
+	.add(b'/')
+	.add(b'<')
+	.add(b'>')
+	.add(b'?')
+	.add(b'[')
+	.add(b'\\')
+	.add(b']')
+	.add(b'^')
+	.add(b'`')
+	.add(b'{')
+	.add(b'|')
+	.add(b'}');
 
 static CATEGORY_CACHE: LazyLock<Mutex<HashMap<String, Vec<ModrinthCategory>>>> =
 	LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -127,8 +148,17 @@ pub struct ModLoaderRef {
 	pub primary: Option<bool>,
 }
 
+/// Encode a string for use as a *query parameter value*.
+/// Uses NON_ALPHANUMERIC — suitable for `?ids=...` where we want
+/// full encoding of special characters.
 fn encode_seg(s: &str) -> String {
 	utf8_percent_encode(s, NON_ALPHANUMERIC).to_string()
+}
+
+/// Encode a string for use as a *path segment* (e.g. `/project/<id>`).
+/// Preserves unreserved characters `-`, `_`, `.`, `~`.
+fn encode_path_seg(s: &str) -> String {
+	utf8_percent_encode(s, PATH_SEG_ENCODE_SET).to_string()
 }
 
 fn normalize_compare(value: &str) -> String {
@@ -190,7 +220,7 @@ pub fn candidate_full_modrinth_icon(url: &str) -> Option<String> {
 async fn head_ok(http: &Client, url: &str) -> bool {
 	match http
 		.head(url)
-		.header("User-Agent", "FractalLauncher/0.6.4 (https://github.com/CatCosYT/FractalLauncher; catcosyt@gmail.com)")
+		.header("User-Agent", "FractalLauncher/0.6.5 (https://github.com/CatCosYT/FractalLauncher; catcosyt@gmail.com)")
 		.send()
 		.await
 	{
@@ -276,7 +306,9 @@ pub async fn upgrade_modrinth_search_icons(http: &Client, mut res: Value) -> Val
 	res
 }
 
-pub async fn search_modrinth(
+/// Raw search: no icon upgrades. Use this in fallback paths to avoid
+/// hitting the CDN with extra HEAD requests.
+pub async fn search_modrinth_raw(
 	http: &Client,
 	args: &ModrinthSearchArgs,
 	cancel: &CancellationToken,
@@ -323,7 +355,16 @@ pub async fn search_modrinth(
 	};
 
 	let url = format!("{MODRINTH_API}/search?{query_str}");
-	let res = request_json(http, &url, "", Method::GET, None, cancel).await?;
+	request_json(http, &url, "", Method::GET, None, cancel).await
+}
+
+/// Search with icon upgrades applied.
+pub async fn search_modrinth(
+	http: &Client,
+	args: &ModrinthSearchArgs,
+	cancel: &CancellationToken,
+) -> Result<Value, AppError> {
+	let res = search_modrinth_raw(http, args, cancel).await?;
 	Ok(upgrade_modrinth_search_icons(http, res).await)
 }
 
@@ -332,7 +373,17 @@ pub async fn get_modrinth_project(
 	id_or_slug: &str,
 	cancel: &CancellationToken,
 ) -> Result<Value, AppError> {
-	let url = format!("{MODRINTH_API}/project/{}", encode_seg(id_or_slug));
+	let url = format!("{MODRINTH_API}/project/{}", encode_path_seg(id_or_slug));
+	request_json(http, &url, "", Method::GET, None, cancel).await
+}
+
+/// Fetch a single specific version by its ID (no need to download the whole list).
+pub async fn get_modrinth_version(
+	http: &Client,
+	version_id: &str,
+	cancel: &CancellationToken,
+) -> Result<Value, AppError> {
+	let url = format!("{MODRINTH_API}/version/{}", encode_path_seg(version_id));
 	request_json(http, &url, "", Method::GET, None, cancel).await
 }
 
@@ -364,7 +415,7 @@ pub async fn get_modrinth_versions(
 			String::new()
 		}
 	};
-	let url = format!("{MODRINTH_API}/project/{}/version{query}", encode_seg(id_or_slug));
+	let url = format!("{MODRINTH_API}/project/{}/version{query}", encode_path_seg(id_or_slug));
 	let val = request_json(http, &url, "", Method::GET, None, cancel).await?;
 	Ok(val.as_array().cloned().unwrap_or_default())
 }
@@ -509,10 +560,15 @@ pub fn pick_modrinth_primary_file(version: &Value) -> Option<ModrinthFile> {
 	})
 }
 
-pub fn pick_best_modrinth_version(
+/// Strict version picker: only picks compatible versions by default.
+/// When `allow_incompatible_fallback` is `false` and no compatible
+/// version exists, returns `None` (instead of silently substituting
+/// an unrelated version).
+pub fn pick_best_modrinth_version_strict(
 	versions: &[Value],
 	mc_version: Option<&str>,
 	loader_type: Option<&str>,
+	allow_incompatible_fallback: bool,
 ) -> Option<Value> {
 	if versions.is_empty() {
 		return None;
@@ -558,6 +614,9 @@ pub fn pick_best_modrinth_version(
 		.collect();
 
 	if compatible.is_empty() {
+		if !allow_incompatible_fallback {
+			return None;
+		}
 		compatible = versions
 			.iter()
 			.filter(|v| pick_modrinth_primary_file(v).is_some())
@@ -583,6 +642,15 @@ pub fn pick_best_modrinth_version(
 	});
 
 	compatible.first().map(|v| (*v).clone())
+}
+
+/// Non-strict variant — allowed to fall back to any version with a file.
+pub fn pick_best_modrinth_version(
+	versions: &[Value],
+	mc_version: Option<&str>,
+	loader_type: Option<&str>,
+) -> Option<Value> {
+	pick_best_modrinth_version_strict(versions, mc_version, loader_type, true)
 }
 
 pub async fn find_and_download_from_modrinth_fallback(
@@ -622,7 +690,8 @@ pub async fn find_and_download_from_modrinth_fallback(
 		offset: Some(0),
 	};
 
-	let mut res = search_modrinth(http, &search_args, cancel).await?;
+	// Use raw search — avoid CDN HEAD requests during fallback matching.
+	let mut res = search_modrinth_raw(http, &search_args, cancel).await?;
 	let mut hits = res.get("hits").and_then(|v| v.as_array()).cloned().unwrap_or_default();
 
 	if hits.is_empty() && !strict_match && mc_version.is_some() {
@@ -631,7 +700,7 @@ pub async fn find_and_download_from_modrinth_fallback(
 			mod_loader: None,
 			..search_args
 		};
-		res = search_modrinth(http, &broader, cancel).await?;
+		res = search_modrinth_raw(http, &broader, cancel).await?;
 		hits = res.get("hits").and_then(|v| v.as_array()).cloned().unwrap_or_default();
 	}
 	if hits.is_empty() {
@@ -682,29 +751,55 @@ pub async fn find_and_download_from_modrinth_fallback(
 		return Ok(None);
 	}
 
-	let versions = get_modrinth_versions(http, &project_id, None, None, cancel).await?;
-	let Some(best_ver) = pick_best_modrinth_version(&versions, mc_version, loader_type) else {
+	// Server-side version filtering: apply loader/game-version filters directly
+	// in the Modrinth API call to cut down payload and avoid client-side misses.
+	let loader_filter = if project_type == "mod" {
+		loader_type
+			.map(|l| l.trim().to_lowercase())
+			.filter(|l| !l.is_empty() && l != "vanilla")
+			.map(|l| {
+				if l == "neoforge" && mc_version == Some("1.20.1") {
+					vec!["neoforge".to_string(), "forge".to_string()]
+				} else {
+					vec![l]
+				}
+			})
+	} else {
+		None
+	};
+	let gv_filter = mc_version
+		.map(str::trim)
+		.filter(|s| !s.is_empty())
+		.map(|s| vec![s.to_string()]);
+	let mut versions = get_modrinth_versions(
+		http,
+		&project_id,
+		loader_filter.as_deref(),
+		gv_filter.as_deref(),
+		cancel,
+	)
+	.await?;
+	if versions.is_empty() && !strict_match {
+		versions = get_modrinth_versions(http, &project_id, None, None, cancel).await?;
+	}
+
+	// In strict mode, don't silently substitute an incompatible version.
+	let best_ver = pick_best_modrinth_version_strict(
+		&versions,
+		mc_version,
+		loader_type,
+		!strict_match,
+	);
+	let Some(best_ver) = best_ver else {
 		return Ok(None);
 	};
-
-	if strict_match
-		&& let Some(mc) = mc_version
-		&& let Some(gvs) = best_ver.get("game_versions").and_then(|v| v.as_array())
-		&& !gvs.iter().any(|x| x.as_str() == Some(mc))
-	{
-		return Ok(None);
-	}
 
 	let Some(file) = pick_modrinth_primary_file(&best_ver) else {
 		return Ok(None);
 	};
 
 	fs::create_dir_all(dest_dir)?;
-	let base_name = Path::new(&file.filename)
-		.file_name()
-		.map(|s| s.to_string_lossy().into_owned())
-		.unwrap_or_else(|| "download.jar".into());
-	let safe_file = safe_name(&base_name);
+	let safe_file = safe_file_name(&file.filename);
 	let dest_path = resolve_safe_sub_path(dest_dir, &safe_file).map_err(AppError::Other)?;
 
 	if !file_matches_sha1(&dest_path, file.sha1.as_deref()) {

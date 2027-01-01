@@ -89,6 +89,14 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "up.notExe" => ("Загруженный файл не является установщиком Windows.", "The downloaded file is not a Windows installer."),
         "up.launching" => ("Запускаем установщик...", "Launching the installer..."),
         "up.spawnFailed" => ("Не удалось запустить установщик: {e}", "Failed to launch the installer: {e}"),
+        "tray.open" => ("Открыть Fractal", "Open Fractal"),
+        "tray.profiles" => ("Сборки", "Profiles"),
+        "tray.catalog" => ("Каталог", "Catalog"),
+        "tray.settings" => ("Настройки", "Settings"),
+        "tray.runningNone" => ("Нет запущенных сборок", "No running profiles"),
+        "tray.runningCount" => ("Запущено сборок: {n}", "Running profiles: {n}"),
+        "tray.stopAll" => ("Остановить все игры", "Stop all games"),
+        "tray.quit" => ("Выход", "Quit"),
         _ => return None,
     })
 }

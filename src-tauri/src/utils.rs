@@ -24,7 +24,7 @@ use url::Url;
 
 pub const MAX_REDIRECTS: usize = 8;
 pub const HASH_CHUNK_SIZE: usize = 64 * 1024;
-pub const USER_AGENT: &str = "FractalLauncher/0.6.4 (https://github.com/CatCosYT/FractalLauncher; catcosyt@gmail.com)";
+pub const USER_AGENT: &str = "FractalLauncher/0.6.5 (https://github.com/CatCosYT/FractalLauncher; catcosyt@gmail.com)";
 
 const KEYRING_CHUNK_UTF16_LIMIT: usize = 1000;
 
@@ -669,6 +669,57 @@ pub async fn request_json(
 	serde_json::from_str(&raw).map_err(|_| AppError::Other("Сервер вернул некорректный JSON.".into()))
 }
 
+pub fn safe_file_name(value: &str) -> String {
+	let base = Path::new(value)
+		.file_name()
+		.and_then(|s| s.to_str())
+		.unwrap_or(value);
+	let cleaned: String = base
+		.chars()
+		.map(|c| {
+			if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || (c as u32) < 0x20 {
+				'_'
+			} else {
+				c
+			}
+		})
+		.collect();
+	let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
+	if trimmed.is_empty() {
+		return "download".to_string();
+	}
+	if trimmed.chars().count() <= 180 {
+		return trimmed.to_string();
+	}
+	if let Some((stem, ext)) = trimmed.rsplit_once('.')
+		&& !ext.is_empty()
+		&& ext.len() <= 16
+		&& !ext.contains(' ')
+	{
+		let keep = 180usize.saturating_sub(ext.chars().count() + 1);
+		let stem_cut: String = stem.chars().take(keep).collect();
+		return format!("{stem_cut}.{ext}");
+	}
+	trimmed.chars().take(180).collect()
+}
+
+fn is_retryable_status(status: StatusCode) -> bool {
+	status == StatusCode::TOO_MANY_REQUESTS
+		|| status == StatusCode::REQUEST_TIMEOUT
+		|| status.is_server_error()
+}
+
+fn retry_delay_from_headers(headers: &HeaderMap, attempt: usize) -> Duration {
+	if let Some(secs) = headers
+		.get("retry-after")
+		.and_then(|v| v.to_str().ok())
+		.and_then(|s| s.trim().parse::<u64>().ok())
+	{
+		return Duration::from_secs(secs.clamp(1, 15));
+	}
+	Duration::from_millis((400u64 * (1u64 << attempt)).min(5000))
+}
+
 pub async fn download_file_with_progress<F>(
 	client: &Client,
 	url: &str,
@@ -798,7 +849,9 @@ pub async fn download_file(
 	cf_api_key: &str,
 	cancel: &CancellationToken,
 ) -> Result<PathBuf, AppError> {
-	let mut current_url = Url::parse(url).map_err(|_| AppError::Other("Некорректный URL загрузки.".into()))?;
+	let parsed_url = Url::parse(url)
+		.map_err(|_| AppError::Other("Некорректный URL загрузки.".into()))?;
+
 	let mut base_headers = HeaderMap::new();
 	base_headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
 	if !cf_api_key.is_empty()
@@ -807,94 +860,180 @@ pub async fn download_file(
 		base_headers.insert("x-api-key", hv);
 	}
 
-	let resp = 'redir: {
-		for attempt in 0..=MAX_REDIRECTS {
-			throw_if_cancelled(cancel)?;
-			if !matches!(current_url.scheme(), "https" | "http") {
-				return Err(AppError::Other(format!(
-					"Неподдерживаемый протокол загрузки: {}",
-					current_url.scheme()
-				)));
-			}
+	const MAX_ATTEMPTS: usize = 3;
+	let mut last_err: Option<AppError> = None;
 
-			let headers = build_headers_for_url(&current_url, Some(&base_headers));
-			let r = tokio::select! {
-				_ = cancel.cancelled() => return Err(AppError::Cancelled),
-				res = client.get(current_url.clone()).headers(headers).timeout(Duration::from_secs(120)).send() => {
-					res.map_err(|e| AppError::Other(e.to_string()))?
-				}
-			};
+	'attempt: for attempt in 0..MAX_ATTEMPTS {
+		let mut current_url = parsed_url.clone();
+		let mut retry_wait: Option<Duration> = None;
 
-			let status = r.status();
-			if is_redirect_status(status)
-				&& let Some(loc) = r.headers().get(LOCATION).and_then(|v| v.to_str().ok())
-			{
-				if attempt >= MAX_REDIRECTS {
-					return Err(AppError::Other("Превышен лимит перенаправлений при загрузке файла.".into()));
+		// 1) Отправка запроса с ручной обработкой редиректов.
+		let resp = 'redir: {
+			let mut got = None;
+			for redir in 0..=MAX_REDIRECTS {
+				throw_if_cancelled(cancel)?;
+				if !matches!(current_url.scheme(), "https" | "http") {
+					return Err(AppError::Other(format!(
+						"Неподдерживаемый протокол загрузки: {}",
+						current_url.scheme()
+					)));
 				}
-				current_url = current_url
-					.join(loc)
-					.map_err(|_| AppError::Other("Некорректный URL перенаправления.".into()))?;
-				continue;
+				let headers = build_headers_for_url(&current_url, Some(&base_headers));
+				let sent = tokio::select! {
+					_ = cancel.cancelled() => return Err(AppError::Cancelled),
+					res = client
+						.get(current_url.clone())
+						.headers(headers)
+						.timeout(Duration::from_secs(120))
+						.send() => res,
+				};
+				let r = match sent {
+					Ok(r) => r,
+					Err(e) => {
+						last_err = Some(AppError::Other(format!(
+							"{} ({}): {e}",
+							current_url.host_str().unwrap_or(""),
+							e
+						)));
+						retry_wait = Some(Duration::from_millis(
+							(400u64 * (1u64 << attempt)).min(5000),
+						));
+						break;
+					}
+				};
+				let status = r.status();
+				if is_redirect_status(status)
+					&& let Some(loc) = r.headers().get(LOCATION).and_then(|v| v.to_str().ok())
+				{
+					if redir >= MAX_REDIRECTS {
+						return Err(AppError::Other(
+							"Превышен лимит перенаправлений при загрузке файла.".into(),
+						));
+					}
+					current_url = current_url
+						.join(loc)
+						.map_err(|_| AppError::Other("Некорректный URL перенаправления.".into()))?;
+					continue; // остаётся относиться к for redir
+				}
+				if !status.is_success() {
+					let err = AppError::Http {
+						status: status.as_u16(),
+						message: format!(
+							"Загрузка с {} завершилась с HTTP {}",
+							current_url.host_str().unwrap_or("server"),
+							status.as_u16()
+						),
+					};
+					if is_retryable_status(status) && attempt + 1 < MAX_ATTEMPTS {
+						retry_wait = Some(retry_delay_from_headers(r.headers(), attempt));
+						last_err = Some(err);
+						break;
+					}
+					return Err(err);
+				}
+				got = Some(r);
+				break;
 			}
-			if !status.is_success() {
-				return Err(AppError::Http {
-					status: status.as_u16(),
-					message: format!("Загрузка завершилась с HTTP {}", status.as_u16()),
-				});
+			match got {
+				Some(r) => break 'redir r,
+				None => {
+					if let Some(wait) = retry_wait && attempt + 1 < MAX_ATTEMPTS {
+						tokio::select! {
+							_ = cancel.cancelled() => return Err(AppError::Cancelled),
+							_ = tokio::time::sleep(wait) => {}
+						}
+						continue 'attempt;
+					}
+					return Err(
+						last_err.unwrap_or_else(|| AppError::Other("Не удалось скачать файл.".into()))
+					);
+				}
 			}
-			break 'redir r;
+		};
+
+		// 2) Стриминг тела ответа во временный файл.
+		if let Some(parent) = dest.parent() {
+			tokio::fs::create_dir_all(parent).await.map_err(|e| {
+				AppError::Other(format!("Не удалось создать директорию для файла: {e}"))
+			})?;
 		}
-		return Err(AppError::Other("Превышен лимит перенаправлений при загрузке файла.".into()));
-	};
 
-	if let Some(parent) = dest.parent() {
-		tokio::fs::create_dir_all(parent).await?;
+		let tmp_path = {
+			let mut p = dest.as_os_str().to_owned();
+			p.push(".part");
+			PathBuf::from(p)
+		};
+
+		let mut file = tokio::fs::File::create(&tmp_path).await.map_err(|e| {
+			AppError::Other(format!("Не удалось создать временный файл: {e}"))
+		})?;
+
+		let stream_res = stream_to_file(resp, &mut file, cancel).await;
+
+		if let Err(e) = stream_res {
+			let _ = tokio::fs::remove_file(&tmp_path).await;
+			if attempt + 1 < MAX_ATTEMPTS {
+				last_err = Some(e);
+				tokio::select! {
+					_ = cancel.cancelled() => return Err(AppError::Cancelled),
+					_ = tokio::time::sleep(Duration::from_millis(
+						(400u64 * (1u64 << attempt)).min(5000)
+					)) => {}
+				}
+				continue 'attempt;
+			}
+			return Err(e);
+		}
+
+		// 3) Атомарная подмена целевого файла.
+		if let Err(e) = tokio::fs::rename(&tmp_path, dest).await {
+			let _ = tokio::fs::remove_file(&tmp_path).await;
+			return Err(AppError::Other(format!(
+				"Не удалось сохранить файл {}: {e}",
+				dest.display()
+			)));
+		}
+
+		return Ok(dest.to_path_buf());
 	}
 
-	let stamp = SystemTime::now()
-		.duration_since(UNIX_EPOCH)
-		.unwrap_or_default()
-		.as_millis();
-	let part_path = PathBuf::from(format!(
-		"{}.part-{}-{stamp}",
-		dest.to_string_lossy(),
-		std::process::id()
-	));
+	Err(last_err.unwrap_or_else(|| AppError::Other("Не удалось скачать файл.".into())))
+}
 
-	let write_res: Result<(), AppError> = async {
-		let mut out = tokio::fs::File::create(&part_path).await?;
-		let mut stream = resp.bytes_stream();
-		while let Some(chunk_res) = tokio::select! {
+/// Стримит тело `Response` во временный файл с поддержкой отмены.
+async fn stream_to_file(
+	resp: reqwest::Response,
+	file: &mut tokio::fs::File,
+	cancel: &CancellationToken,
+) -> Result<(), AppError> {
+	use futures_util::StreamExt;
+	use tokio::io::AsyncWriteExt;
+
+	let mut stream = resp.bytes_stream();
+
+	loop {
+		let chunk = tokio::select! {
 			_ = cancel.cancelled() => return Err(AppError::Cancelled),
-			item = stream.next() => item,
-		} {
-			let chunk = chunk_res.map_err(|e| AppError::Other(e.to_string()))?;
-			out.write_all(&chunk).await?;
-		}
-		out.flush().await?;
-		Ok(())
-	}
-	.await;
+			c = stream.next() => c,
+		};
 
-	if let Err(err) = write_res {
-		let _ = tokio::fs::remove_file(&part_path).await;
-		return Err(err);
-	}
-
-	throw_if_cancelled(cancel).inspect_err(|_| {
-		let _ = fs::remove_file(&part_path);
-	})?;
-
-	if let Err(e) = tokio::fs::rename(&part_path, dest).await {
-		let _ = tokio::fs::remove_file(dest).await;
-		if let Err(e2) = tokio::fs::rename(&part_path, dest).await {
-			let _ = tokio::fs::remove_file(&part_path).await;
-			return Err(AppError::Other(format!("{e} / {e2}")));
+		match chunk {
+			Some(Ok(bytes)) => {
+				file.write_all(&bytes)
+					.await
+					.map_err(|e| AppError::Other(format!("Ошибка записи файла: {e}")))?;
+			}
+			Some(Err(e)) => {
+				return Err(AppError::Other(format!("Ошибка чтения потока загрузки: {e}")));
+			}
+			None => break,
 		}
 	}
 
-	Ok(dest.to_path_buf())
+	file.flush()
+		.await
+		.map_err(|e| AppError::Other(format!("Ошибка сброса буфера файла: {e}")))?;
+	Ok(())
 }
 
 pub async fn run_pool<T, F, Fut>(

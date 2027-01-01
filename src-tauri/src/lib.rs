@@ -13,6 +13,7 @@ mod msa;
 mod runtime;
 mod updater;
 mod utils;
+mod tray;
 
 use std::collections::HashMap;
 use std::fs;
@@ -724,7 +725,7 @@ async fn modrinth_download_version(state: State<'_, AppState>, args: MrDownloadV
 	let tid = args.task_id.as_deref();
 	let cancel = make_install_ctx(&state, tid);
 	let folder = download_folder_for(&state.data_dir(), &args.kind, &args.project_name);
-	let fname = safe_name(Path::new(&args.file_name).file_name().and_then(|s| s.to_str()).unwrap_or(&args.file_name));
+	let fname = utils::safe_file_name(Path::new(&args.file_name).file_name().and_then(|s| s.to_str()).unwrap_or(&args.file_name));
 	let target = folder.join(&fname);
 	let res = download_file(&state.http, &args.url, &target, "", &cancel).await;
 	finish_install_ctx(&state, tid);
@@ -740,12 +741,22 @@ async fn modrinth_download_latest(state: State<'_, AppState>, args: MrDownloadLa
 	let tid = args.task_id.as_deref();
 	let cancel = make_install_ctx(&state, tid);
 	let res: Result<serde_json::Value, utils::AppError> = async {
-		let versions = get_modrinth_versions(&state.http, &args.project_id, None, None, &cancel).await?;
+		let gv_filter = args.game_version.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| vec![s.to_string()]);
+		let loaders_filter = args.mod_loader.as_deref().map(str::trim)
+			.filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("vanilla"))
+			.map(|s| {
+				if s.eq_ignore_ascii_case("neoforge") && args.game_version.as_deref().map(str::trim) == Some("1.20.1") {
+					vec!["neoforge".to_string(), "forge".to_string()]
+				} else {
+					vec![s.to_lowercase()]
+				}
+			});
+		let versions = get_modrinth_versions(&state.http, &args.project_id, loaders_filter.as_deref(), gv_filter.as_deref(), &cancel).await?;
 		let best = pick_best_modrinth_version(&versions, args.game_version.as_deref(), args.mod_loader.as_deref())
 			.ok_or_else(|| utils::AppError::Other("Не найдена подходящая версия проекта на Modrinth.".into()))?;
 		let file = pick_modrinth_primary_file(&best).ok_or_else(|| utils::AppError::Other("У выбранной версии Modrinth отсутствует файл.".into()))?;
 		let folder = download_folder_for(&state.data_dir(), &args.project_type, &args.project_name);
-		let fname = safe_name(Path::new(&file.filename).file_name().and_then(|s| s.to_str()).unwrap_or(&file.filename));
+		let fname = utils::safe_file_name(Path::new(&file.filename).file_name().and_then(|s| s.to_str()).unwrap_or(&file.filename));
 		let target = folder.join(&fname);
 		download_file(&state.http, &file.url, &target, "", &cancel).await?;
 		Ok(serde_json::json!({ "path": target.to_string_lossy(), "fileName": fname }))
@@ -770,24 +781,74 @@ async fn modrinth_install_to_profile(state: State<'_, AppState>, args: MrInstall
 		let (parsed_loader, _) = parse_mod_loader_id(primary.map(|l| l.id.as_str()));
 		let mc_ver = args.mc_version.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&meta.minecraft_version).to_string();
 		let loader = args.mod_loader.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(parsed_loader.as_str()).to_string();
-		let (proj_res, vers_res) = tokio::join!(
-			get_modrinth_project(&state.http, &args.project_id, &cancel),
-			get_modrinth_versions(&state.http, &args.project_id, None, None, &cancel),
-		);
-		let project = proj_res?;
-		let versions = vers_res?;
-		let chosen = if let Some(vid) = args.version_id.as_deref() {
-			versions.iter().find(|v| v.get("id").and_then(|x| x.as_str()) == Some(vid)).cloned()
+
+		let mr_kind = mr_type_for(&args.kind); // "mod" | "modpack" | "resourcepack" | "shader"
+		let sub = match mr_kind {
+			"resourcepack" => "resourcepacks",
+			"shader" => "shaderpacks",
+			_ => "mods",
+		};
+
+		let (project, chosen) = if let Some(vid) = args.version_id.as_deref().filter(|s| !s.trim().is_empty()) {
+			let (proj_res, ver_res) = tokio::join!(
+				get_modrinth_project(&state.http, &args.project_id, &cancel),
+				modrinth::get_modrinth_version(&state.http, vid, &cancel),
+			);
+			(proj_res?, ver_res?)
 		} else {
-			pick_best_modrinth_version(&versions, Some(&mc_ver), if args.kind == "mods" { Some(&loader) } else { None })
-		}.ok_or_else(|| utils::AppError::Other(format!("Не найдена совместимая версия для MC {mc_ver}.")))?;
-		let file = pick_modrinth_primary_file(&chosen).ok_or_else(|| utils::AppError::Other("У выбранной версии отсутствует файл.".into()))?;
-		let sub = match args.kind.as_str() { "resourcepacks" => "resourcepacks", "shaders" => "shaderpacks", _ => "mods" };
+			let loaders_filter = if mr_kind == "mod" && !loader.is_empty() && loader != "vanilla" {
+				if loader.eq_ignore_ascii_case("neoforge") && mc_ver == "1.20.1" {
+					Some(vec!["neoforge".to_string(), "forge".to_string()])
+				} else {
+					Some(vec![loader.to_lowercase()])
+				}
+			} else {
+				None
+			};
+			let gv_filter = if mc_ver.is_empty() { None } else { Some(vec![mc_ver.clone()]) };
+			let (proj_res, vers_res) = tokio::join!(
+				get_modrinth_project(&state.http, &args.project_id, &cancel),
+				get_modrinth_versions(
+					&state.http,
+					&args.project_id,
+					loaders_filter.as_deref(),
+					gv_filter.as_deref(),
+					&cancel,
+				),
+			);
+			let project = proj_res?;
+			let versions = vers_res?;
+			let picked = modrinth::pick_best_modrinth_version_strict(
+				&versions,
+				Some(&mc_ver),
+				if mr_kind == "mod" { Some(&loader) } else { None },
+				false,
+			)
+			.ok_or_else(|| {
+				utils::AppError::Other(format!(
+					"Не найдена совместимая версия для MC {mc_ver} ({loader})."
+				))
+			})?;
+			(project, picked)
+		};
+
+		let file = pick_modrinth_primary_file(&chosen)
+			.ok_or_else(|| utils::AppError::Other("У выбранной версии отсутствует файл.".into()))?;
 		let target_dir = resolve_safe_sub_path(&inst_dir, sub).map_err(utils::AppError::Other)?;
 		fs::create_dir_all(&target_dir)?;
-		let fname = safe_name(Path::new(&file.filename).file_name().and_then(|s| s.to_str()).unwrap_or(&file.filename));
+		let fname = utils::safe_file_name(&file.filename);
 		let dest = resolve_safe_sub_path(&target_dir, &fname).map_err(utils::AppError::Other)?;
 		download_file(&state.http, &file.url, &dest, "", &cancel).await?;
+
+		if file.sha1.is_some() && !utils::file_matches_sha1(&dest, file.sha1.as_deref()) {
+			let _ = fs::remove_file(&dest);
+			return Err(utils::AppError::Other(format!("Хэш SHA1 файла {fname} не совпал.")));
+		}
+		if file.sha512.is_some() && !utils::file_matches_sha512(&dest, file.sha512.as_deref()) {
+			let _ = fs::remove_file(&dest);
+			return Err(utils::AppError::Other(format!("Хэш SHA512 файла {fname} не совпал.")));
+		}
+
 		let disp = chosen.get("name").or_else(|| chosen.get("version_number")).and_then(|v| v.as_str()).unwrap_or(&fname).to_string();
 		if sub == "mods" {
 			let sha1 = file.sha1.or_else(|| hash_file_sync(&dest, HashAlgo::Sha1).ok());
@@ -1435,10 +1496,20 @@ async fn instances_update_mod(state: State<'_, AppState>, args: UpdateModArgs) -
 			let url = format!("https://api.modrinth.com/v2/version/{vid}");
 			let ver = request_json(&state.http, &url, "", reqwest::Method::GET, None, &cancel).await?;
 			let pf = pick_modrinth_primary_file(&ver).ok_or_else(|| utils::AppError::Other("У этой версии Modrinth нет файлов.".into()))?;
-			let clean_base = safe_name(Path::new(&pf.filename).file_name().and_then(|s| s.to_str()).unwrap_or(&pf.filename));
+			let clean_base = utils::safe_file_name(Path::new(&pf.filename).file_name().and_then(|s| s.to_str()).unwrap_or(&pf.filename));
 			let final_name = if was_disabled { format!("{clean_base}.disabled") } else { clean_base.clone() };
 			let dest = resolve_safe_sub_path(&mods_dir, &final_name).map_err(utils::AppError::Other)?;
 			download_file(&state.http, &pf.url, &dest, "", &cancel).await?;
+
+			if pf.sha1.is_some() && !utils::file_matches_sha1(&dest, pf.sha1.as_deref()) {
+				let _ = fs::remove_file(&dest);
+				return Err(utils::AppError::Other(format!("Хэш SHA1 файла {clean_base} не совпал.")));
+			}
+			if pf.sha512.is_some() && !utils::file_matches_sha512(&dest, pf.sha512.as_deref()) {
+				let _ = fs::remove_file(&dest);
+				return Err(utils::AppError::Other(format!("Хэш SHA512 файла {clean_base} не совпал.")));
+			}
+
 			if old_path != dest && old_path.exists() { let _ = fs::remove_file(&old_path); }
 			let mut cache = read_mods_meta_cache(&inst_dir);
 			let mut rec = cache.remove(&old_base).unwrap_or_default();
@@ -1461,7 +1532,7 @@ async fn instances_update_mod(state: State<'_, AppState>, args: UpdateModArgs) -
 		let dl = resolve_cf_download_url(&state.http, &key, Some(mid), Some(nfid), fi.get("downloadUrl").and_then(|v| v.as_str()), &cancel).await?;
 		if dl.is_empty() { return Err("CurseForge запретил автоматическое обновление этого мода.".into()); }
 		let raw_fn = fi.get("fileName").and_then(|v| v.as_str()).unwrap_or("mod.jar");
-		let clean_base = safe_name(Path::new(raw_fn).file_name().and_then(|s| s.to_str()).unwrap_or(raw_fn));
+		let clean_base = utils::safe_file_name(Path::new(raw_fn).file_name().and_then(|s| s.to_str()).unwrap_or(raw_fn));
 		let final_name = if was_disabled { format!("{clean_base}.disabled") } else { clean_base.clone() };
 		let dest = resolve_safe_sub_path(&mods_dir, &final_name).map_err(utils::AppError::Other)?;
 		download_file(&state.http, &dl, &dest, &key, &cancel).await?;
@@ -1757,9 +1828,22 @@ fn runtime_open_folder(app: AppHandle, state: State<'_, AppState>, args: OpenRun
 }
 
 #[tauri::command]
-fn game_stop(state: State<'_, AppState>, instance_id: String) -> StopResult {
-	let tx = state.running_games.lock().ok().and_then(|mut m| m.remove(&instance_id));
-	if let Some(sender) = tx { let _ = sender.send(()); StopResult { stopped: true } } else { StopResult { stopped: false } }
+fn game_stop(app: AppHandle, state: State<'_, AppState>, instance_id: String) -> StopResult {
+	let stopped = match state.running_games.lock() {
+		Ok(mut m) => {
+			if let Some(sender) = m.remove(&instance_id) {
+				let _ = sender.send(());
+				true
+			} else {
+				false
+			}
+		}
+		Err(_) => false,
+	};
+	if stopped {
+		tray::refresh_tray(&app);
+	}
+	StopResult { stopped }
 }
 
 #[tauri::command]
@@ -1769,9 +1853,14 @@ fn settings_get(state: State<'_, AppState>) -> LauncherSettingsResponse {
 }
 
 #[tauri::command]
-fn settings_update(state: State<'_, AppState>, next: UserSettingsPatch) -> Result<LauncherSettingsResponse, String> {
+fn settings_update(
+	app: AppHandle,
+	state: State<'_, AppState>,
+	next: UserSettingsPatch,
+) -> Result<LauncherSettingsResponse, String> {
 	let updated = state.update_settings(next)?;
 	crate::l10n::init(&updated.language);
+	tray::refresh_tray(&app);
 	Ok(state.settings_response(updated))
 }
 
@@ -1992,7 +2081,20 @@ pub fn run() {
 			let state = AppState::new(app.handle());
 			crate::l10n::init(&state.read_settings().language);
 			app.manage(state);
+			tray::setup_tray(app)?;
 			Ok(())
+		})
+		.on_window_event(|window, event| {
+			if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+				// Не перехватываем закрытие вторичных окон (например, ely-skins)
+				if window.label() == "main" {
+					let state = window.app_handle().state::<AppState>();
+					if state.read_settings().minimize_to_tray {
+						api.prevent_close();
+						let _ = window.hide();
+					}
+				}
+			}
 		})
 		.invoke_handler(tauri::generate_handler![
 			accounts_equip_history_skin,

@@ -231,6 +231,7 @@ export type LauncherSettings = {
 	gameWidth: number; gameHeight: number; preferredSource: "curseforge" | "modrinth";
 	downloadConcurrency: number; useElySkins: boolean; animationsMode: AnimationsMode;
 	animationSpeed: AnimationSpeed; ambientOrbits: boolean; eulaNoticeAccepted: boolean;
+	minimizeToTray?: boolean;
 };
 
 export type ElyState = { loggedIn: boolean; username?: string; uuid?: string; updatedAt?: string };
@@ -264,6 +265,8 @@ export interface LauncherAPI {
 	checkAppUpdate(args: { currentVersion: string; includePrerelease?: boolean }): Promise<AppUpdateInfo>;
 	installAppUpdate(args: { taskId?: string; downloadUrl: string; assetName: string; assetSize?: number }): Promise<void>;
 	onAppUpdateProgress(cb: (payload: { taskId?: string; stage: string; message: string; completed?: number; total?: number }) => void): () => void;
+
+	onTrayNavigate(cb: (target: "instances" | "catalog" | "settings") => void): () => void;
 
 	pickJavaExecutable(): Promise<string | null>;
 	setCustomJavaPath(args: { majorVersion: number; javaPath?: string | null }): Promise<LauncherSettings>;

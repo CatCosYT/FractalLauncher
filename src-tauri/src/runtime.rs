@@ -1541,11 +1541,18 @@ pub struct LaunchArgs {
     pub custom_java_paths: Option<HashMap<String, String>>,
 }
 
-fn spawn_line_forwarder<R: tokio::io::AsyncRead + Unpin + Send + 'static>(stream: R, tx: tokio::sync::mpsc::Sender<String>) {
+fn spawn_line_forwarder<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+    stream: R,
+    tx: tokio::sync::mpsc::Sender<String>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut lines = BufReader::new(stream).lines();
-        while let Ok(Some(line)) = lines.next_line().await { if !line.trim().is_empty() && tx.send(line).await.is_err() { break; } }
-    });
+        while let Ok(Some(line)) = lines.next_line().await {
+            if !line.trim().is_empty() && tx.send(line).await.is_err() {
+                break;
+            }
+        }
+    })
 }
 
 pub async fn launch_minecraft_instance(
@@ -1809,42 +1816,155 @@ pub async fn launch_minecraft_instance(
     let (app_c, running_c, inst_id, inst_dir, version_id) = (app.clone(), running_games.clone(), args.instance_id.clone(), args.instance_dir.clone(), matched.id.clone());
     tokio::spawn(async move {
         let (line_tx, mut line_rx) = tokio::sync::mpsc::channel::<String>(4096);
-        if let Some(s) = stdout { spawn_line_forwarder(s, line_tx.clone()); }
-        if let Some(s) = stderr { spawn_line_forwarder(s, line_tx.clone()); }
+        let mut reader_tasks = Vec::new();
+        if let Some(s) = stdout {
+            reader_tasks.push(spawn_line_forwarder(s, line_tx.clone()));
+        }
+        if let Some(s) = stderr {
+            reader_tasks.push(spawn_line_forwarder(s, line_tx.clone()));
+        }
         drop(line_tx);
+
         let mut tracker = GameActivityTracker::new(inst_dir, effective_player);
         let mut pending: Vec<String> = Vec::new();
         let mut flush_tick = tokio::time::interval(LOG_FLUSH_INTERVAL);
         flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        let mut exit_poll = tokio::time::interval(Duration::from_millis(200));
+        exit_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
         let mut exit_code: Option<i32> = None;
+        let mut stopped_by_user = false;
+        let mut lines_closed = false;
+        let mut process_exited = false;
+
         loop {
             tokio::select! {
-                _ = &mut stop_rx => { let _ = child.start_kill(); if let Ok(st) = child.wait().await { exit_code = st.code(); } break; }
-                maybe_line = line_rx.recv() => match maybe_line {
+                res = &mut stop_rx => {
+                    stopped_by_user = res.is_ok();
+                    let _ = child.start_kill();
+                    if let Ok(Ok(st)) = tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
+                        exit_code = st.code();
+                    }
+                    break;
+                }
+                _ = exit_poll.tick() => {
+                    match child.try_wait() {
+                        Ok(Some(st)) => {
+                            exit_code = st.code();
+                            process_exited = true;
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(_) => {
+                            process_exited = true;
+                            break;
+                        }
+                    }
+                }
+                maybe_line = line_rx.recv(), if !lines_closed => match maybe_line {
                     Some(line) => {
-                        if let Some(act) = tracker.handle_line(&line) { on_activity(act); }
+                        if let Some(act) = tracker.handle_line(&line) {
+                            on_activity(act);
+                        }
                         pending.push(line);
-                        // flush early under log spam instead of discarding lines
                         if pending.len() >= MAX_PENDING_LOG_LINES {
                             let batch = pending.join("\n");
                             pending.clear();
                             let _ = app_c.emit("game:log", json!({ "instanceId": inst_id, "line": batch }));
                         }
                     }
-                    None => { if let Ok(st) = child.wait().await { exit_code = st.code(); } break; }
+                    None => {
+                        // Не выходим до фактического завершения процесса, чтобы работал Stop
+                        lines_closed = true;
+                    }
                 },
-                _ = flush_tick.tick() => { if !pending.is_empty() { let batch = pending.join("\n"); pending.clear(); let _ = app_c.emit("game:log", json!({ "instanceId": inst_id, "line": batch })); } }
+                _ = flush_tick.tick() => {
+                    if !pending.is_empty() {
+                        let batch = pending.join("\n");
+                        pending.clear();
+                        let _ = app_c.emit("game:log", json!({ "instanceId": inst_id, "line": batch }));
+                    }
+                }
             }
         }
-        if !pending.is_empty() { let _ = app_c.emit("game:log", json!({ "instanceId": inst_id, "line": pending.join("\n") })); }
-        if let Ok(mut map) = running_c.lock() { map.remove(&inst_id); }
+
+        // Даём до 300мс дочитать хвост логов (краш-репорт), даже если внучатый процесс держит pipe
+        if process_exited && !lines_closed {
+            let drain_deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+            loop {
+                let remaining = drain_deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                match tokio::time::timeout(remaining, line_rx.recv()).await {
+                    Ok(Some(line)) => {
+                        if let Some(act) = tracker.handle_line(&line) {
+                            on_activity(act);
+                        }
+                        pending.push(line);
+                        if pending.len() >= MAX_PENDING_LOG_LINES {
+                            let batch = pending.join("\n");
+                            pending.clear();
+                            let _ = app_c.emit("game:log", json!({ "instanceId": inst_id, "line": batch }));
+                        }
+                    }
+                    Ok(None) | Err(_) => break,
+                }
+            }
+        } else {
+            while let Ok(line) = line_rx.try_recv() {
+                if let Some(act) = tracker.handle_line(&line) {
+                    on_activity(act);
+                }
+                pending.push(line);
+            }
+        }
+
+        for t in reader_tasks {
+            t.abort();
+        }
+
+        if !pending.is_empty() {
+            let _ = app_c.emit("game:log", json!({ "instanceId": inst_id, "line": pending.join("\n") }));
+        }
+
+        // Удаляем из running_games только если этот же запуск не был уже снят через game_stop
+        if process_exited {
+            if let Ok(mut map) = running_c.lock() {
+                match stop_rx.try_recv() {
+                    Ok(()) => stopped_by_user = true,
+                    Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {}
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                        map.remove(&inst_id);
+                    }
+                }
+            }
+        }
+
         let code = exit_code.unwrap_or(0);
-        if code == 0 {
-            let _ = app_c.emit("game:log", json!({ "instanceId": inst_id, "line": l10n::f("rt.game.stopped", &[("code", code.to_string())]) }));
+        if stopped_by_user || code == 0 {
+            let _ = app_c.emit(
+                "game:log",
+                json!({
+                    "instanceId": inst_id,
+                    "line": l10n::f("rt.game.stopped", &[("code", code.to_string())])
+                }),
+            );
             on_status("stopped", Some(code), &l10n::t("rt.game.stoppedLabel"));
         } else {
-            let _ = app_c.emit("game:log", json!({ "instanceId": inst_id, "line": l10n::f("rt.game.crashed", &[("code", code.to_string())]) }));
-            on_status("crashed", Some(code), &l10n::f("rt.game.crashedLabel", &[("code", code.to_string())]));
+            let _ = app_c.emit(
+                "game:log",
+                json!({
+                    "instanceId": inst_id,
+                    "line": l10n::f("rt.game.crashed", &[("code", code.to_string())])
+                }),
+            );
+            on_status(
+                "crashed",
+                Some(code),
+                &l10n::f("rt.game.crashedLabel", &[("code", code.to_string())]),
+            );
         }
     });
     Ok((pid, version_id))
