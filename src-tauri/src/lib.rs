@@ -13,6 +13,7 @@ mod msa;
 mod runtime;
 mod updater;
 mod utils;
+mod tray;
 
 use std::collections::HashMap;
 use std::fs;
@@ -1827,7 +1828,7 @@ fn runtime_open_folder(app: AppHandle, state: State<'_, AppState>, args: OpenRun
 }
 
 #[tauri::command]
-fn game_stop(state: State<'_, AppState>, instance_id: String) -> StopResult {
+fn game_stop(app: AppHandle, state: State<'_, AppState>, instance_id: String) -> StopResult {
 	let stopped = match state.running_games.lock() {
 		Ok(mut m) => {
 			if let Some(sender) = m.remove(&instance_id) {
@@ -1839,6 +1840,9 @@ fn game_stop(state: State<'_, AppState>, instance_id: String) -> StopResult {
 		}
 		Err(_) => false,
 	};
+	if stopped {
+		tray::refresh_tray(&app);
+	}
 	StopResult { stopped }
 }
 
@@ -1849,9 +1853,14 @@ fn settings_get(state: State<'_, AppState>) -> LauncherSettingsResponse {
 }
 
 #[tauri::command]
-fn settings_update(state: State<'_, AppState>, next: UserSettingsPatch) -> Result<LauncherSettingsResponse, String> {
+fn settings_update(
+	app: AppHandle,
+	state: State<'_, AppState>,
+	next: UserSettingsPatch,
+) -> Result<LauncherSettingsResponse, String> {
 	let updated = state.update_settings(next)?;
 	crate::l10n::init(&updated.language);
+	tray::refresh_tray(&app);
 	Ok(state.settings_response(updated))
 }
 
@@ -2072,7 +2081,20 @@ pub fn run() {
 			let state = AppState::new(app.handle());
 			crate::l10n::init(&state.read_settings().language);
 			app.manage(state);
+			tray::setup_tray(app)?;
 			Ok(())
+		})
+		.on_window_event(|window, event| {
+			if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+				// Не перехватываем закрытие вторичных окон (например, ely-skins)
+				if window.label() == "main" {
+					let state = window.app_handle().state::<AppState>();
+					if state.read_settings().minimize_to_tray {
+						api.prevent_close();
+						let _ = window.hide();
+					}
+				}
+			}
 		})
 		.invoke_handler(tauri::generate_handler![
 			accounts_equip_history_skin,

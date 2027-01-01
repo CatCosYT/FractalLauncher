@@ -1384,6 +1384,9 @@ pub async fn launch_game_flow(app: AppHandle, state: &AppState, instance_id: Str
 		let mut payload = json!({ "instanceId": inst_id_st, "state": status, "message": message });
 		if let Some(code) = exit_code { payload["exitCode"] = json!(code); }
 		let _ = app_for_status.emit("game:status", &payload);
+		if matches!(status, "running" | "stopped" | "crashed") {
+			crate::tray::refresh_tray(&app_for_status);
+		}
 	});
 
 	let emit_rt = make_runtime_emitter(app.clone());

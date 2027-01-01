@@ -1581,7 +1581,10 @@ export default function App() {
 				if (st.state === "crashed") triggerError(tr("profiles.crashed", { reason: st.message || tr("profiles.crashedCode", { code: st.exitCode }) }));
 			}
 		});
-		return () => { unsubModpack(); unsubUpdate(); unsubRuntime(); unsubLog(); unsubStatus(); };
+		const unsubTray = window.launcher.onTrayNavigate(target => {
+			trayNavigateRef.current(target);
+		});
+		return () => { unsubModpack(); unsubUpdate(); unsubRuntime(); unsubLog(); unsubStatus(); unsubTray(); };
 	}, []);
 
 	useEffect(() => { const el = logPreRef.current; if (!el) return; if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight; }, [gameLogs, profileTab, activeProfileId]);
@@ -2227,6 +2230,28 @@ export default function App() {
 		setPage("catalog"); setSelected(null); setSelectedMr(null); setCatSelectedCatKeys([]);
 		void searchCatalog({ kind: targetKind, source: nextSrc, categoryKeys: [], append: false });
 	}
+
+	const trayNavigateRef = useRef<(target: "instances" | "catalog" | "settings") => void>(() => {});
+	trayNavigateRef.current = target => {
+		setDlDrawerOpen(false);
+		setLightbox(null);
+		setMpiModsModal(null);
+		setCreateOpen(false);
+		if (target === "settings") {
+			closeCfModal();
+			closeMrModal();
+			setSettingsTab("general");
+			setSettingsOpen(true);
+			void refreshRuntimeData();
+		} else if (target === "instances") {
+			setSettingsOpen(false);
+			navigateSidebar("instances");
+			void refreshInstances();
+		} else if (target === "catalog") {
+			setSettingsOpen(false);
+			openCatalog(kind);
+		}
+	};
 
 	const fmt = (n: number) => n >= 1e6 ? tr("units.million", { n: (n / 1e6).toFixed(1) }) : n >= 1e3 ? tr("units.thousand", { n: (n / 1e3).toFixed(1) }) : String(n || 0);
 	const fmtSize = (b: number) => (b >= 1024 * 1024 * 1024 ? `${(b / 1024 / 1024 / 1024).toFixed(2)} GB` : b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);

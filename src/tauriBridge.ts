@@ -66,6 +66,8 @@ const api: LauncherAPI = {
 	setPaths: args => invoke("settings_set_paths", { args }),
 	resetPaths: () => invoke("settings_reset_paths"),
 
+	onTrayNavigate: cb => makeListener("tray:navigate", cb),
+
 	msaGetState: () => invoke("msa_get_state"),
 	msaOpenBrowserAndWait: () => invoke("msa_open_browser_and_wait"),
 	msaLogout: () => invoke("msa_logout"),

@@ -68,6 +68,10 @@ pub fn rpc_logo_url() -> Option<String> {
 		.map(str::to_string)
 }
 
+fn default_true() -> bool {
+	true
+}
+
 pub fn discord_client_id() -> String {
 	if let Ok(v) = std::env::var("DISCORD_CLIENT_ID") {
 		let trimmed = v.trim();
@@ -165,6 +169,8 @@ pub struct UserSettings {
 	pub eula_notice_accepted: bool,
 	#[serde(default)]
 	pub custom_java_paths: HashMap<String, String>,
+	#[serde(default = "default_true")]
+	pub minimize_to_tray: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -187,6 +193,7 @@ pub struct UserSettingsPatch {
 	pub ambient_orbits: Option<bool>,
 	pub eula_notice_accepted: Option<bool>,
 	pub custom_java_paths: Option<HashMap<String, String>>,
+	pub minimize_to_tray: Option<bool>,
 }
 
 
@@ -483,6 +490,7 @@ impl AppState {
 			animation_speed: "normal".into(),
 			ambient_orbits: true,
 			eula_notice_accepted: false,
+			minimize_to_tray: true,
 		};
 
 		if let Ok(raw) = fs::read_to_string(self.settings_file())
@@ -560,6 +568,9 @@ impl AppState {
 			if let Some(b) = v.get("eulaNoticeAccepted").and_then(|x| x.as_bool()) {
 				settings.eula_notice_accepted = b;
 			}
+			if let Some(b) = v.get("minimizeToTray").and_then(|x| x.as_bool()) {
+				settings.minimize_to_tray = b;
+			}
 		}
 		settings
 	}
@@ -636,6 +647,9 @@ impl AppState {
 		}
 		if let Some(b) = patch.eula_notice_accepted {
 			cur.eula_notice_accepted = b;
+		}
+		if let Some(b) = patch.minimize_to_tray {
+			cur.minimize_to_tray = b;
 		}
 
 		fs::create_dir_all(&self.bootstrap_dir).map_err(|e| e.to_string())?;
