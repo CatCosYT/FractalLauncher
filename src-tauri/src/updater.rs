@@ -309,12 +309,12 @@ mod tests {
 
     #[test]
     fn semver_order() {
-        assert!(!is_newer_version("v0.5.4", "0.6.4"));
-        assert!(is_newer_version("v0.6.4", "0.6.4-alpha"));
-        assert!(is_newer_version("v0.6.4-alpha.2", "0.6.4-alpha"));
-        assert!(is_newer_version("0.6.4-alpha.10", "0.6.4-alpha.2"));
-        assert!(is_newer_version("0.6.4-beta", "0.6.4-alpha.9"));
-        assert!(!is_newer_version("v0.6.4-alpha", "0.6.4"));
-        assert!(!is_newer_version("v0.6.4", "0.6.4"));
+        assert!(!is_newer_version("v0.5.4", "0.6.5"));
+        assert!(is_newer_version("v0.6.5", "0.6.5-alpha"));
+        assert!(is_newer_version("v0.6.5-alpha.2", "0.6.5-alpha"));
+        assert!(is_newer_version("0.6.5-alpha.10", "0.6.5-alpha.2"));
+        assert!(is_newer_version("0.6.5-beta", "0.6.5-alpha.9"));
+        assert!(!is_newer_version("v0.6.5-alpha", "0.6.5"));
+        assert!(!is_newer_version("v0.6.5", "0.6.5"));
     }
 }
