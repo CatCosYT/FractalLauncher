@@ -21,6 +21,97 @@ export type ModUpdateOption = {
 	changelog?: string;
 };
 
+export type ResolvedDependency = {
+	provider: "curseforge" | "modrinth";
+	projectId: string;
+	modId?: number;
+	versionId?: string;
+	fileId?: number;
+	title: string;
+	fileName?: string;
+	versionName?: string;
+	logoUrl?: string;
+	summary?: string;
+	websiteUrl?: string;
+	downloadUrl?: string;
+	sha1?: string;
+	sha512?: string;
+	requiredBy?: string;
+	required: boolean;
+	dependencyType: "required" | "optional";
+	downloadable: boolean;
+	restricted: boolean;
+	depth: number;
+};
+
+export type DependencyPlan = {
+	items: ResolvedDependency[];
+	requiredCount: number;
+	optionalCount: number;
+	alreadyInstalled: number;
+	warnings: string[];
+};
+
+export type InstallDepsResult = {
+	installed: string[];
+	rescued: string[];
+	failed: Array<[string, string]>;
+};
+
+export type ExportFolderInfo = {
+	name: string;
+	files: number;
+	sizeBytes: number;
+	recommended: boolean;
+};
+
+export type ExportPreview = {
+	name: string;
+	version: string;
+	author: string;
+	minecraftVersion: string;
+	loaderType: string;
+	loaderVersion: string;
+	totalMods: number;
+	modrinthMods: number;
+	curseforgeMods: number;
+	unindexedMods: number;
+	overrideFolders: ExportFolderInfo[];
+};
+
+export type ExportModpackResult = {
+	path: string;
+	format: "mrpack" | "curseforge";
+	indexedMods: number;
+	bundledMods: number;
+	skippedMods: number;
+	overrideFiles: number;
+	sizeBytes: number;
+};
+
+export type CrashIssue = {
+	id: string;
+	severity: "critical" | "warning" | "info";
+	title: string;
+	summary: string;
+	recommendation: string;
+	matchedLine?: string;
+};
+
+export type CrashAnalysis = {
+	source: "crash-report" | "latest-log" | "none";
+	fileName?: string;
+	filePath?: string;
+	timestamp?: string;
+	exception?: string;
+	minecraftVersion?: string;
+	javaVersion?: string;
+	issues: CrashIssue[];
+	suspectedMods: string[];
+	rawExcerpt: string;
+	fullLength: number;
+};
+
 export type MpiModItem = {
 	id: number;
 	name: string;
@@ -240,6 +331,7 @@ export type AppUpdateInfo = {
 	available: boolean; critical?: boolean; currentVersion: string; latestVersion: string;
 	tagName: string; releaseName: string; body: string; publishedAt: string; htmlUrl: string;
 	downloadUrl?: string | null; assetName?: string | null; assetSize?: number | null;
+	assetSha256?: string | null;
 };
 
 export interface LauncherAPI {
@@ -263,10 +355,18 @@ export interface LauncherAPI {
 	mpiGetModpackMods(modpackId: number, limit?: number, page?: number): Promise<MpiPackModsResult>;
 
 	checkAppUpdate(args: { currentVersion: string; includePrerelease?: boolean }): Promise<AppUpdateInfo>;
-	installAppUpdate(args: { taskId?: string; downloadUrl: string; assetName: string; assetSize?: number }): Promise<void>;
+	installAppUpdate(args: { taskId?: string; downloadUrl: string; assetName: string; assetSize?: number; assetSha256?: string }): Promise<void>;
 	onAppUpdateProgress(cb: (payload: { taskId?: string; stage: string; message: string; completed?: number; total?: number }) => void): () => void;
 
 	onTrayNavigate(cb: (target: "instances" | "catalog" | "settings") => void): () => void;
+
+	resolveDependencies(args: { instanceId: string; provider?: "curseforge" | "modrinth"; projectId?: string; versionId?: string; modId?: number; fileId?: number; includeOptional?: boolean;}): Promise<DependencyPlan>;
+	installDependencies(args: { taskId?: string; instanceId: string; items: ResolvedDependency[] }): Promise<InstallDepsResult>;
+	getExportPreview(instanceId: string): Promise<ExportPreview>;
+	pickExportPath(args: { name: string; version: string; format: "mrpack" | "curseforge" }): Promise<string | null>;
+	exportModpack(args: { instanceId: string; format: "mrpack" | "curseforge"; destPath: string; name: string; version: string; author: string; summary?: string; overrides: string[]; includeUnindexedMods: boolean; includeDisabledMods: boolean }): Promise<ExportModpackResult>;
+	analyzeCrash(args: { instanceId: string; extraLog?: string }): Promise<CrashAnalysis>;
+	uploadCrashMclogs(args: { instanceId: string; extraLog?: string }): Promise<string>;
 
 	pickJavaExecutable(): Promise<string | null>;
 	setCustomJavaPath(args: { majorVersion: number; javaPath?: string | null }): Promise<LauncherSettings>;

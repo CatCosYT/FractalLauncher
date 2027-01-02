@@ -51,13 +51,22 @@ function loadGallery(): SkinItem[] {
 			}));
 	} catch { return []; }
 }
+
 function saveGallery(items: SkinItem[]) {
-	try {
-		localStorage.setItem(GALLERY_KEY, JSON.stringify(
-			items.filter(x => x.source === "file" || x.source === "lookup").slice(0, 24).map(x => ({ ...x, dataUrl: x.url }))
-		));
-	} catch {}
+	const list = items
+		.filter(x => x.source === "file" || x.source === "lookup")
+		.slice(0, 24)
+		.map(x => ({ ...x, dataUrl: x.url }));
+	for (let limit = list.length; limit >= 0; limit--) {
+		try {
+			localStorage.setItem(GALLERY_KEY, JSON.stringify(list.slice(0, limit)));
+			return;
+		} catch {
+			if (limit === 0) return;
+		}
+	}
 }
+
 function blobToDataUrl(b: Blob): Promise<string> {
 	return new Promise((ok, err) => {
 		const fr = new FileReader();
@@ -280,11 +289,23 @@ async function loadSkinTex(THREE: any, url: string) {
 
 const thumbCache = new Map<string, string>();
 let thumbKit: any = null;
+let thumbKitUsers = 0;
+
+function disposeThumbKit() {
+	if (!thumbKit) return;
+	try {
+		thumbKit.renderer.forceContextLoss();
+		thumbKit.renderer.dispose();
+	} catch {}
+	thumbKit = null;
+}
+
 async function renderThumb(url: string, model: "classic" | "slim", poseKey: string): Promise<string | null> {
 	const key = `${model}|${poseKey}|${url}`;
 	const hit = thumbCache.get(key);
 	if (hit) return hit;
 	const { THREE } = await loadThree();
+	if (thumbKitUsers <= 0) return null;
 	if (!thumbKit) {
 		const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
 		renderer.setSize(168, 208);
@@ -300,8 +321,12 @@ async function renderThumb(url: string, model: "classic" | "slim", poseKey: stri
 		camera.lookAt(0, 15, 0);
 		thumbKit = { THREE, renderer, scene, camera };
 	}
-	const { renderer, scene, camera } = thumbKit;
 	const tex = await loadSkinTex(THREE, url);
+	if (!thumbKit) {
+		tex.dispose();
+		return null;
+	}
+	const { renderer, scene, camera } = thumbKit;
 	const rig = buildRig(THREE, tex, model === "slim");
 	const pose = POSES[poseKey] || POSES.idle;
 	(Object.keys(rig.bones) as BoneId[]).forEach(b => rig.bones[b].pivot.rotation.set(...pose[b]));
@@ -507,6 +532,7 @@ function SkinViewer({ url, capeUrl, model }: { url?: string; capeUrl?: string; m
 				if (w.rig) { w.scene.remove(w.rig.group); w.rig.dispose(); }
 				w.tex?.dispose();
 				w.capeTex?.dispose();
+				w.renderer.forceContextLoss();
 				w.renderer.dispose();
 				w.renderer.domElement.remove();
 				worldRef.current = null;
@@ -631,6 +657,14 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 	const [editSaving, setEditSaving] = useState(false);
 
 	const seqRef = useRef(0);
+
+	useEffect(() => {
+		thumbKitUsers += 1;
+		return () => {
+			thumbKitUsers = Math.max(0, thumbKitUsers - 1);
+			if (thumbKitUsers === 0) disposeThumbKit();
+		};
+	}, []);
 
 	const refreshSkin = useCallback(async (force = false) => {
 		const seq = ++seqRef.current;
@@ -964,7 +998,9 @@ export default function SkinsPanel({ accountsState, onSkinChange, onNotify, onEr
 				<div className="sls-left">
 					<div className="sls-player-name">{previewName}</div>
 					<div className="sls-stage">
-						<SkinViewer url={previewUrl} capeUrl={previewCapeUrl} model={previewModel} />
+						{!editOpen && !studioOpen && (
+							<SkinViewer url={previewUrl} capeUrl={previewCapeUrl} model={previewModel} />
+						)}
 					</div>
 					<div className="sls-hint"><MoveHorizontal size={14} /><span>{t("skins.dragHint")}</span></div>
 					<div className="sls-left-actions">

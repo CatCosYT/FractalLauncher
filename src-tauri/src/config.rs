@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::discord_rpc::DiscordRpcService;
 use crate::ely::ElyProxyManager;
-use crate::utils::{CancelRegistry, build_http_client};
+use crate::utils::{CancelRegistry, atomic_write_string, build_http_client};
 
 pub fn curseforge_api_key() -> String {
 	if let Ok(v) = std::env::var("CURSEFORGE_API_KEY") {
@@ -87,17 +87,17 @@ pub fn discord_client_id() -> String {
 }
 
 pub fn github_repo() -> String {
-    if let Ok(v) = std::env::var("GITHUB_REPOSITORY") {
-        let trimmed = v.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-    option_env!("GITHUB_REPOSITORY")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("FractalInteractive/FractalLauncher")
-        .to_string()
+	if let Ok(v) = std::env::var("GITHUB_REPOSITORY") {
+		let trimmed = v.trim();
+		if !trimmed.is_empty() {
+			return trimmed.to_string();
+		}
+	}
+	option_env!("GITHUB_REPOSITORY")
+		.map(str::trim)
+		.filter(|s| !s.is_empty())
+		.unwrap_or("FractalInteractive/FractalLauncher")
+		.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,6 +148,18 @@ pub struct SystemHardwareInfo {
 	pub recommended_animations_mode: String,
 }
 
+#[derive(Debug, Clone)]
+struct StaticHardwareInfo {
+	total_ram_mb: u32,
+	min_ram_mb: u32,
+	max_ram_mb: u32,
+	recommended_ram_mb: u32,
+	tier_label: String,
+	recommended_concurrency: u32,
+	recommended_jvm_args: String,
+	recommended_animations_mode: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserSettings {
@@ -196,7 +208,6 @@ pub struct UserSettingsPatch {
 	pub minimize_to_tray: Option<bool>,
 }
 
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherSettingsResponse {
@@ -219,10 +230,99 @@ pub struct AppState {
 	pub sys: Mutex<System>,
 	pub cpu_cores: u32,
 	pub cpu_model: String,
+	static_hw: StaticHardwareInfo,
 	pub discord_rpc: DiscordRpcService,
 	pub ely_proxy: ElyProxyManager,
 	pub accounts_lock: Mutex<()>,
 	pub languages_lock: Mutex<()>,
+}
+
+fn compute_static_hw(total_ram_mb: u32, cpu_cores: u32) -> StaticHardwareInfo {
+	let min_ram_mb = 1024u32;
+
+	let reserve_mb = if total_ram_mb <= 8192 {
+		(total_ram_mb as f64 * 0.25).round().max(1536.0) as u32
+	} else if total_ram_mb <= 16384 {
+		3584
+	} else if total_ram_mb <= 32768 {
+		5120
+	} else {
+		((total_ram_mb as f64 * 0.14).round() as u32).clamp(6144, 10240)
+	};
+	let max_ram_mb = ((total_ram_mb.saturating_sub(reserve_mb) / 512) * 512).clamp(2048, 65536);
+
+	let base_rec = if total_ram_mb >= 60000 {
+		if cpu_cores >= 8 { 24576 } else { 20480 }
+	} else if total_ram_mb >= 30000 {
+		if cpu_cores >= 8 { 20480 } else { 16384 }
+	} else if total_ram_mb >= 22000 {
+		14336
+	} else if total_ram_mb >= 14500 {
+		if cpu_cores >= 6 { 10240 } else { 8192 }
+	} else if total_ram_mb >= 10500 {
+		6144
+	} else if total_ram_mb >= 7000 {
+		4096
+	} else {
+		2048
+	};
+
+	let recommended_ram_mb = ((base_rec / 512) * 512).clamp(min_ram_mb, max_ram_mb);
+
+	let recommended_concurrency = if cpu_cores >= 12 {
+		8
+	} else if cpu_cores >= 6 {
+		6
+	} else if cpu_cores >= 4 {
+		4
+	} else {
+		2
+	};
+
+	let recommended_jvm_args = if recommended_ram_mb < 4096 || cpu_cores < 4 {
+		"-XX:+UseG1GC -XX:+DisableExplicitGC -XX:MaxGCPauseMillis=150 -XX:G1ReservePercent=15"
+			.to_string()
+	} else if recommended_ram_mb < 12288 {
+		"-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M -XX:G1ReservePercent=20 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 -XX:InitiatingHeapOccupancyPercent=15 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1"
+			.to_string()
+	} else {
+		let region = if recommended_ram_mb >= 24576 { "32M" } else { "16M" };
+		let pre_touch = if total_ram_mb >= recommended_ram_mb + 6144 {
+			" -XX:+AlwaysPreTouch"
+		} else {
+			""
+		};
+		format!(
+			"-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC{pre_touch} -XX:G1NewSizePercent=40 -XX:G1MaxNewSizePercent=50 -XX:G1HeapRegionSize={region} -XX:G1ReservePercent=15 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 -XX:InitiatingHeapOccupancyPercent=20 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1"
+		)
+	};
+
+	let recommended_animations_mode = if total_ram_mb >= 7000 && cpu_cores >= 4 {
+		"full"
+	} else {
+		"minimal"
+	}
+	.to_string();
+
+	let tier_label = if total_ram_mb >= 28000 && cpu_cores >= 8 {
+		"Высокая производительность"
+	} else if total_ram_mb >= 14500 && cpu_cores >= 6 {
+		"Сбалансированный ПК"
+	} else {
+		"Экономный режим"
+	}
+	.to_string();
+
+	StaticHardwareInfo {
+		total_ram_mb,
+		min_ram_mb,
+		max_ram_mb,
+		recommended_ram_mb,
+		tier_label,
+		recommended_concurrency,
+		recommended_jvm_args,
+		recommended_animations_mode,
+	}
 }
 
 impl AppState {
@@ -239,6 +339,7 @@ impl AppState {
 		let mut sys = System::new();
 		sys.refresh_memory();
 		sys.refresh_cpu_all();
+		let total_ram_mb = (sys.total_memory() / (1024 * 1024)).max(2048) as u32;
 		let cpu_cores = sys.cpus().len().max(1) as u32;
 		let cpu_model = sys
 			.cpus()
@@ -254,6 +355,7 @@ impl AppState {
 					.join(" ")
 			})
 			.unwrap_or_default();
+		let static_hw = compute_static_hw(total_ram_mb, cpu_cores);
 
 		let state = Self {
 			http: build_http_client(),
@@ -270,6 +372,7 @@ impl AppState {
 			sys: Mutex::new(sys),
 			cpu_cores,
 			cpu_model,
+			static_hw,
 			ely_proxy: ElyProxyManager::default(),
 			accounts_lock: Mutex::new(()),
 			languages_lock: Mutex::new(()),
@@ -322,9 +425,8 @@ impl AppState {
 	}
 
 	pub fn save_paths(&self, cfg: &PathsConfig) -> Result<(), String> {
-		fs::create_dir_all(&self.bootstrap_dir).map_err(|e| e.to_string())?;
 		let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-		fs::write(self.paths_file(), json).map_err(|e| e.to_string())
+		atomic_write_string(&self.paths_file(), &json, true)
 	}
 
 	pub fn data_dir(&self) -> PathBuf {
@@ -366,124 +468,42 @@ impl AppState {
 	}
 
 	pub fn system_info(&self) -> SystemHardwareInfo {
-		let (total_ram_mb, free_ram_mb) = {
-			if let Ok(mut sys) = self.sys.lock() {
-				sys.refresh_memory();
-				let total = (sys.total_memory() / (1024 * 1024)).max(2048) as u32;
-				let free = (sys.available_memory() / (1024 * 1024)).max(512) as u32;
-				(total, free)
-			} else {
-				(8192, 4096)
-			}
-		};
-
-		let min_ram_mb = 1024u32;
-
-		// Резерв под ОС от общего объёма ОЗУ
-		let reserve_mb = if total_ram_mb <= 8192 {
-			(total_ram_mb as f64 * 0.25).round().max(1536.0) as u32
-		} else if total_ram_mb <= 16384 {
-			3584
-		} else if total_ram_mb <= 32768 {
-			5120
+		let free_ram_mb = if let Ok(mut sys) = self.sys.lock() {
+			sys.refresh_memory();
+			(sys.available_memory() / (1024 * 1024)).max(512) as u32
 		} else {
-			((total_ram_mb as f64 * 0.14).round() as u32).clamp(6144, 10240)
-		};
-		let max_ram_mb = ((total_ram_mb.saturating_sub(reserve_mb) / 512) * 512).clamp(2048, 65536);
-
-		// Рекомендация строго от доступной системе ОЗУ (total_ram_mb), без привязки к текущим запущенным программам
-		let base_rec = if total_ram_mb >= 60000 {
-			if self.cpu_cores >= 8 { 24576 } else { 20480 }
-		} else if total_ram_mb >= 30000 {
-			if self.cpu_cores >= 8 { 20480 } else { 16384 }
-		} else if total_ram_mb >= 22000 {
-			14336
-		} else if total_ram_mb >= 14500 {
-			if self.cpu_cores >= 6 { 10240 } else { 8192 }
-		} else if total_ram_mb >= 10500 {
-			6144
-		} else if total_ram_mb >= 7000 {
 			4096
-		} else {
-			2048
 		};
-
-		let recommended_ram_mb = ((base_rec / 512) * 512).clamp(min_ram_mb, max_ram_mb);
-
-		let recommended_concurrency = if self.cpu_cores >= 12 {
-			8
-		} else if self.cpu_cores >= 6 {
-			6
-		} else if self.cpu_cores >= 4 {
-			4
-		} else {
-			2
-		};
-
-		// Адаптивные JVM-аргументы под рекомендованный объём кучи
-		let recommended_jvm_args = if recommended_ram_mb < 4096 || self.cpu_cores < 4 {
-			"-XX:+UseG1GC -XX:+DisableExplicitGC -XX:MaxGCPauseMillis=150 -XX:G1ReservePercent=15"
-				.to_string()
-		} else if recommended_ram_mb < 12288 {
-			"-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M -XX:G1ReservePercent=20 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 -XX:InitiatingHeapOccupancyPercent=15 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1"
-				.to_string()
-		} else {
-			let region = if recommended_ram_mb >= 24576 { "32M" } else { "16M" };
-			let pre_touch = if total_ram_mb >= recommended_ram_mb + 6144 {
-				" -XX:+AlwaysPreTouch"
-			} else {
-				""
-			};
-			format!(
-				"-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC{pre_touch} -XX:G1NewSizePercent=40 -XX:G1MaxNewSizePercent=50 -XX:G1HeapRegionSize={region} -XX:G1ReservePercent=15 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 -XX:InitiatingHeapOccupancyPercent=20 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1"
-			)
-		};
-
-		let recommended_animations_mode = if total_ram_mb >= 7000 && self.cpu_cores >= 4 {
-			"full"
-		} else {
-			"minimal"
-		}
-		.to_string();
-
-		let tier_label = if total_ram_mb >= 28000 && self.cpu_cores >= 8 {
-			"Высокая производительность"
-		} else if total_ram_mb >= 14500 && self.cpu_cores >= 6 {
-			"Сбалансированный ПК"
-		} else {
-			"Экономный режим"
-		}
-		.to_string();
 
 		SystemHardwareInfo {
-			total_ram_mb,
+			total_ram_mb: self.static_hw.total_ram_mb,
 			free_ram_mb,
-			min_ram_mb,
-			max_ram_mb,
-			recommended_ram_mb,
+			min_ram_mb: self.static_hw.min_ram_mb,
+			max_ram_mb: self.static_hw.max_ram_mb,
+			recommended_ram_mb: self.static_hw.recommended_ram_mb,
 			cpu_cores: self.cpu_cores,
 			cpu_model: self.cpu_model.clone(),
-			tier_label,
-			recommended_concurrency,
-			recommended_jvm_args,
-			recommended_animations_mode,
+			tier_label: self.static_hw.tier_label.clone(),
+			recommended_concurrency: self.static_hw.recommended_concurrency,
+			recommended_jvm_args: self.static_hw.recommended_jvm_args.clone(),
+			recommended_animations_mode: self.static_hw.recommended_animations_mode.clone(),
 		}
 	}
 
 	pub fn read_settings(&self) -> UserSettings {
-		let sys = self.system_info();
+		let hw = &self.static_hw;
 		let mut settings = UserSettings {
 			player_name: "Player".into(),
 			language: "ru".into(),
 			custom_java_paths: HashMap::new(),
-			default_ram_mb: sys.recommended_ram_mb,
+			default_ram_mb: hw.recommended_ram_mb,
 			default_jvm_args: String::new(),
 			auto_open_logs: false,
 			custom_resolution: false,
 			game_width: 1280,
 			game_height: 720,
 			preferred_source: "curseforge".into(),
-			download_concurrency: sys.recommended_concurrency,
+			download_concurrency: hw.recommended_concurrency,
 			account_mode: "offline".into(),
 			use_ely_skins: true,
 			animations_mode: "full".into(),
@@ -493,16 +513,25 @@ impl AppState {
 			minimize_to_tray: true,
 		};
 
-		if let Ok(raw) = fs::read_to_string(self.settings_file())
+		let raw_opt = fs::read_to_string(self.settings_file())
+			.ok()
+			.or_else(|| fs::read_to_string(self.settings_file().with_extension("bak")).ok());
+
+		if let Some(raw) = raw_opt
 			&& let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
 		{
-			if let Some(s) = v.get("playerName").and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+			if let Some(s) = v
+				.get("playerName")
+				.and_then(|x| x.as_str())
+				.map(str::trim)
+				.filter(|s| !s.is_empty())
+			{
 				settings.player_name = sanitize_player_name(s);
 			}
-			if let Some(s) = v.get("language").and_then(|x| x.as_str()) {
-				if let Some(id) = crate::i18n::normalize_language_id(s) {
-					settings.language = id;
-				}
+			if let Some(s) = v.get("language").and_then(|x| x.as_str())
+				&& let Some(id) = crate::i18n::normalize_language_id(s)
+			{
+				settings.language = id;
 			}
 			if let Some(obj) = v.get("customJavaPaths").and_then(|x| x.as_object()) {
 				for (k, val) in obj {
@@ -512,7 +541,7 @@ impl AppState {
 				}
 			}
 			if let Some(n) = v.get("defaultRamMb").and_then(|x| x.as_u64()) {
-				settings.default_ram_mb = (n as u32).clamp(sys.min_ram_mb, sys.max_ram_mb);
+				settings.default_ram_mb = (n as u32).clamp(hw.min_ram_mb, hw.max_ram_mb);
 			}
 			if let Some(s) = v.get("defaultJvmArgs").and_then(|x| x.as_str()) {
 				settings.default_jvm_args = s.to_string();
@@ -530,7 +559,12 @@ impl AppState {
 				settings.game_height = (n as u32).clamp(480, 2160);
 			}
 			if let Some(s) = v.get("preferredSource").and_then(|x| x.as_str()) {
-				settings.preferred_source = if s == "modrinth" { "modrinth" } else { "curseforge" }.into();
+				settings.preferred_source = if s == "modrinth" {
+					"modrinth"
+				} else {
+					"curseforge"
+				}
+				.into();
 			}
 			if let Some(n) = v.get("downloadConcurrency").and_then(|x| x.as_u64()) {
 				settings.download_concurrency = (n as u32).clamp(2, 8);
@@ -576,16 +610,16 @@ impl AppState {
 	}
 
 	pub fn update_settings(&self, patch: UserSettingsPatch) -> Result<UserSettings, String> {
-		let sys = self.system_info();
+		let hw = &self.static_hw;
 		let mut cur = self.read_settings();
 
 		if let Some(s) = patch.player_name {
 			cur.player_name = sanitize_player_name(&s);
 		}
-		if let Some(s) = patch.language {
-			if let Some(id) = crate::i18n::normalize_language_id(&s) {
-				cur.language = id;
-			}
+		if let Some(s) = patch.language
+			&& let Some(id) = crate::i18n::normalize_language_id(&s)
+		{
+			cur.language = id;
 		}
 		if let Some(paths) = patch.custom_java_paths {
 			for (k, v) in paths {
@@ -597,9 +631,8 @@ impl AppState {
 				}
 			}
 		}
-
 		if let Some(n) = patch.default_ram_mb {
-			cur.default_ram_mb = n.clamp(sys.min_ram_mb, sys.max_ram_mb);
+			cur.default_ram_mb = n.clamp(hw.min_ram_mb, hw.max_ram_mb);
 		}
 		if let Some(s) = patch.default_jvm_args {
 			cur.default_jvm_args = s.trim().to_string();
@@ -652,9 +685,8 @@ impl AppState {
 			cur.minimize_to_tray = b;
 		}
 
-		fs::create_dir_all(&self.bootstrap_dir).map_err(|e| e.to_string())?;
 		let json = serde_json::to_string_pretty(&cur).map_err(|e| e.to_string())?;
-		fs::write(self.settings_file(), json).map_err(|e| e.to_string())?;
+		atomic_write_string(&self.settings_file(), &json, true)?;
 		Ok(cur)
 	}
 

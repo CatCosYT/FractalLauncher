@@ -44,6 +44,14 @@ const api: LauncherAPI = {
 	mpiSearchModpacks: args => invoke("mpi_search_modpacks", { args }),
 	mpiGetModpackMods: (modpackId, limit = 100, page = 1) => invoke("mpi_get_modpack_mods", { modpackId, limit, page }),
 
+	resolveDependencies: args => invoke("deps_resolve", { args }),
+	installDependencies: args => invoke("deps_install", { args }),
+	getExportPreview: instanceId => invoke("instances_export_preview", { instanceId }),
+	pickExportPath: args => invoke("instances_pick_export_path", { args }),
+	exportModpack: args => invoke("instances_export_modpack", { args }),
+	analyzeCrash: args => invoke("crash_analyze", { args }),
+	uploadCrashMclogs: args => invoke("crash_upload_mclogs", { args }),
+
 	pickJavaExecutable: () => invoke("runtime_pick_java_exe"),
 	setCustomJavaPath: args => invoke("runtime_set_custom_java", { args }),
 	checkAppUpdate: args => invoke("app_check_update", { args }),

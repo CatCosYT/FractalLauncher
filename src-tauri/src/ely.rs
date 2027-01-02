@@ -34,8 +34,8 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::utils::{
-	AppError, HashAlgo, download_file, hash_file_sync, keyring_delete_json, keyring_read_json,
-	keyring_save_json, request_json, request_text,
+	AppError, HashAlgo, USER_AGENT, download_file, hash_file_sync, keyring_delete_json,
+	keyring_read_json, keyring_save_json, request_json, request_text,
 };
 
 const ELY_AUTHSERVER: &str = "https://authserver.ely.by";
@@ -143,6 +143,22 @@ fn encode_seg(s: &str) -> String {
 
 fn is_png_bytes(bytes: &[u8]) -> bool {
 	bytes.len() >= 24 && &bytes[..8] == PNG_SIG
+}
+
+fn validate_skin_png_dimensions(bytes: &[u8]) -> Result<(), String> {
+	if !is_png_bytes(bytes) || &bytes[12..16] != b"IHDR" {
+		return Err("Выбранный файл не является корректным PNG-изображением.".into());
+	}
+	let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+	let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+	let valid_size = (32..=2048).contains(&width) && (32..=2048).contains(&height);
+	let valid_ratio = width == height || width == height.saturating_mul(2);
+	if !valid_size || !valid_ratio {
+		return Err(format!(
+			"Неподдерживаемый размер скина ({width}×{height}). Ожидается 64×64, 64×32 или HD с соотношением 1:1 / 2:1."
+		));
+	}
+	Ok(())
 }
 
 fn get_or_create_client_token(data_dir: &Path) -> String {
@@ -312,7 +328,9 @@ pub async fn login_ely(
 					ok: false,
 					account: None,
 					needs_two_factor: Some(false),
-					error: Some(format!("Не удалось сохранить сессию в хранилище системы: {e}")),
+					error: Some(format!(
+						"Не удалось сохранить сессию в хранилище системы: {e}"
+					)),
 				};
 			}
 			ElyLoginResult {
@@ -437,7 +455,7 @@ async fn fetch_png_bytes(http: &Client, url: &str) -> Option<Vec<u8>> {
 	for _ in 0..=5 {
 		let resp = http
 			.get(current.clone())
-			.header(header::USER_AGENT, "FractalLauncher/1.0")
+			.header(header::USER_AGENT, USER_AGENT)
 			.header(header::ACCEPT, "image/png,image/*;q=0.8")
 			.timeout(Duration::from_secs(15))
 			.send()
@@ -481,7 +499,9 @@ pub async fn fetch_skin_png_to_cache(
 	let path = tex_dir.join(format!("{}.png", &hash[..32]));
 
 	if path.is_file() {
-		let max_age = if url.contains("textures.minecraft.net/texture/") || url.contains("assets.mcasset.cloud/") {
+		let max_age = if url.contains("textures.minecraft.net/texture/")
+			|| url.contains("assets.mcasset.cloud/")
+		{
 			Duration::from_secs(30 * 24 * 3600)
 		} else {
 			Duration::from_secs(6 * 3600)
@@ -504,6 +524,7 @@ pub async fn fetch_skin_png_to_cache(
 	if bytes.len() > 2 * 1024 * 1024 {
 		return Err("Файл скина не должен превышать 2 МБ.".into());
 	}
+	validate_skin_png_dimensions(&bytes)?;
 	fs::create_dir_all(&tex_dir).map_err(|e| e.to_string())?;
 	let tmp = path.with_extension("tmp");
 	fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
@@ -748,8 +769,7 @@ pub async fn get_ely_skin_info_with_dir(
 		};
 	}
 
-	let (mut skin_buf, mut cape_buf, mut detected_model) =
-		fetch_skin_and_cape(http, clean).await;
+	let (mut skin_buf, mut cape_buf, mut detected_model) = fetch_skin_and_cape(http, clean).await;
 
 	if skin_buf.is_none() || cape_buf.is_none() {
 		let (m_skin, m_cape, m_model) = fetch_mojang_skin_and_cape(http, clean).await;
@@ -803,9 +823,7 @@ pub async fn upload_skin_bytes_to_ely_account(
 	if png_bytes.len() > 2 * 1024 * 1024 {
 		return Err("Файл скина не должен превышать 2 МБ.".into());
 	}
-	if !is_png_bytes(&png_bytes) {
-		return Err("Скин должен быть корректным PNG-изображением.".into());
-	}
+	validate_skin_png_dimensions(&png_bytes)?;
 	let model_val = if model == "slim" { "slim" } else { "" }.to_string();
 
 	let part = Part::bytes(png_bytes)
@@ -910,9 +928,7 @@ pub fn validate_and_read_skin_png(file_path: &Path) -> Result<PickedSkinFile, St
 	if bytes.len() > 2 * 1024 * 1024 {
 		return Err("Файл скина не должен превышать 2 МБ.".into());
 	}
-	if !is_png_bytes(&bytes) {
-		return Err("Выбранный файл не является корректным PNG-изображением.".into());
-	}
+	validate_skin_png_dimensions(&bytes)?;
 	Ok(PickedSkinFile {
 		file_path: file_path.to_string_lossy().into_owned(),
 		file_name: file_path
@@ -1589,17 +1605,14 @@ async fn proxy_forward_handler(
 ) -> Response {
 	let path_q = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
 	let target = format!("{ELY_AUTHLIB_INJECTOR_API}{path_q}");
-	let req_method = if method == AxumMethod::POST {
-		Method::POST
-	} else {
-		Method::GET
-	};
+	let req_method = Method::from_bytes(method.as_str().as_bytes()).unwrap_or(Method::GET);
 
 	let mut headers = HeaderMap::new();
 	headers.insert(header::ACCEPT, "application/json".parse().unwrap());
-	headers.insert(header::USER_AGENT, "FractalLauncher/1.0".parse().unwrap());
+	headers.insert(header::USER_AGENT, USER_AGENT.parse().unwrap());
 
-	let body_opt = if !body.is_empty() && req_method == Method::POST {
+	let has_body_method = matches!(req_method, Method::POST | Method::PUT | Method::PATCH);
+	let body_opt = if !body.is_empty() && has_body_method {
 		headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
 		Some(String::from_utf8_lossy(&body).into_owned())
 	} else {

@@ -4,7 +4,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{
 	Arc, Mutex,
-	atomic::{AtomicUsize, Ordering},
+	atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -24,9 +24,44 @@ use url::Url;
 
 pub const MAX_REDIRECTS: usize = 8;
 pub const HASH_CHUNK_SIZE: usize = 64 * 1024;
-pub const USER_AGENT: &str = "FractalLauncher/0.6.5 (https://github.com/CatCosYT/FractalLauncher; catcosyt@gmail.com)";
+pub const USER_AGENT: &str = concat!(
+	"FractalLauncher/",
+	env!("CARGO_PKG_VERSION"),
+	" (https://github.com/CatCosYT/FractalLauncher; catcosyt@gmail.com)"
+);
 
 const KEYRING_CHUNK_UTF16_LIMIT: usize = 1000;
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn unique_temp_path(dest: &Path, tag: &str) -> PathBuf {
+	let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+	let stamp = SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.unwrap_or_default()
+		.as_millis();
+	let mut os = dest.as_os_str().to_owned();
+	os.push(format!(".{tag}-{}-{stamp}-{seq}", std::process::id()));
+	PathBuf::from(os)
+}
+
+pub fn atomic_write_string(path: &Path, contents: &str, make_backup: bool) -> Result<(), String> {
+	if let Some(parent) = path.parent() {
+		fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+	}
+	let tmp = unique_temp_path(path, "tmp");
+	fs::write(&tmp, contents).map_err(|e| e.to_string())?;
+	if make_backup && path.exists() {
+		let _ = fs::copy(path, path.with_extension("bak"));
+	}
+	if let Err(e) = fs::rename(&tmp, path) {
+		let _ = fs::remove_file(path);
+		if let Err(e2) = fs::rename(&tmp, path) {
+			let _ = fs::remove_file(&tmp);
+			return Err(format!("{e} / {e2}"));
+		}
+	}
+	Ok(())
+}
 
 #[derive(Serialize, Deserialize)]
 struct KeyringChunkManifest {
@@ -560,7 +595,8 @@ pub async fn request_text(
 	timeout: Duration,
 	cancel: &CancellationToken,
 ) -> Result<String, AppError> {
-	let mut current_url = Url::parse(url).map_err(|_| AppError::Other("Некорректный URL запроса.".into()))?;
+	let mut current_url =
+		Url::parse(url).map_err(|_| AppError::Other("Некорректный URL запроса.".into()))?;
 	let mut current_method = method;
 	let mut current_body = body;
 
@@ -634,9 +670,12 @@ pub async fn request_json(
 	body: Option<&Value>,
 	cancel: &CancellationToken,
 ) -> Result<Value, AppError> {
-	let parsed = Url::parse(url).map_err(|_| AppError::Other("Некорректный URL запроса.".into()))?;
+	let parsed =
+		Url::parse(url).map_err(|_| AppError::Other("Некорректный URL запроса.".into()))?;
 	if parsed.scheme() != "https" {
-		return Err(AppError::Other("Запросы к JSON API допускаются только по HTTPS.".into()));
+		return Err(AppError::Other(
+			"Запросы к JSON API допускаются только по HTTPS.".into(),
+		));
 	}
 
 	let mut headers = HeaderMap::new();
@@ -666,7 +705,8 @@ pub async fn request_json(
 	)
 	.await?;
 
-	serde_json::from_str(&raw).map_err(|_| AppError::Other("Сервер вернул некорректный JSON.".into()))
+	serde_json::from_str(&raw)
+		.map_err(|_| AppError::Other("Сервер вернул некорректный JSON.".into()))
 }
 
 pub fn safe_file_name(value: &str) -> String {
@@ -720,6 +760,20 @@ fn retry_delay_from_headers(headers: &HeaderMap, attempt: usize) -> Duration {
 	Duration::from_millis((400u64 * (1u64 << attempt)).min(5000))
 }
 
+async fn commit_temp_file(tmp_path: &Path, dest: &Path) -> Result<(), AppError> {
+	if let Err(e) = tokio::fs::rename(tmp_path, dest).await {
+		let _ = tokio::fs::remove_file(dest).await;
+		if let Err(e2) = tokio::fs::rename(tmp_path, dest).await {
+			let _ = tokio::fs::remove_file(tmp_path).await;
+			return Err(AppError::Other(format!(
+				"Не удалось сохранить файл {}: {e} / {e2}",
+				dest.display()
+			)));
+		}
+	}
+	Ok(())
+}
+
 pub async fn download_file_with_progress<F>(
 	client: &Client,
 	url: &str,
@@ -731,7 +785,8 @@ pub async fn download_file_with_progress<F>(
 where
 	F: FnMut(u64, Option<u64>),
 {
-	let mut current_url = Url::parse(url).map_err(|_| AppError::Other("Некорректный URL загрузки.".into()))?;
+	let mut current_url =
+		Url::parse(url).map_err(|_| AppError::Other("Некорректный URL загрузки.".into()))?;
 	let mut base_headers = HeaderMap::new();
 	base_headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
 	if !cf_api_key.is_empty()
@@ -763,7 +818,9 @@ where
 				&& let Some(loc) = r.headers().get(LOCATION).and_then(|v| v.to_str().ok())
 			{
 				if attempt >= MAX_REDIRECTS {
-					return Err(AppError::Other("Превышен лимит перенаправлений при загрузке файла.".into()));
+					return Err(AppError::Other(
+						"Превышен лимит перенаправлений при загрузке файла.".into(),
+					));
 				}
 				current_url = current_url
 					.join(loc)
@@ -778,7 +835,9 @@ where
 			}
 			break 'redir r;
 		}
-		return Err(AppError::Other("Превышен лимит перенаправлений при загрузке файла.".into()));
+		return Err(AppError::Other(
+			"Превышен лимит перенаправлений при загрузке файла.".into(),
+		));
 	};
 
 	let total_bytes = resp.content_length();
@@ -788,15 +847,7 @@ where
 		tokio::fs::create_dir_all(parent).await?;
 	}
 
-	let stamp = SystemTime::now()
-		.duration_since(UNIX_EPOCH)
-		.unwrap_or_default()
-		.as_millis();
-	let part_path = PathBuf::from(format!(
-		"{}.part-{}-{stamp}",
-		dest.to_string_lossy(),
-		std::process::id()
-	));
+	let part_path = unique_temp_path(dest, "part");
 
 	let write_res: Result<(), AppError> = async {
 		let mut out = tokio::fs::File::create(&part_path).await?;
@@ -817,6 +868,7 @@ where
 			}
 		}
 		out.flush().await?;
+		drop(out);
 		on_progress(downloaded, total_bytes.or(Some(downloaded)));
 		Ok(())
 	}
@@ -827,18 +879,12 @@ where
 		return Err(err);
 	}
 
-	throw_if_cancelled(cancel).inspect_err(|_| {
-		let _ = fs::remove_file(&part_path);
-	})?;
-
-	if let Err(e) = tokio::fs::rename(&part_path, dest).await {
-		let _ = tokio::fs::remove_file(dest).await;
-		if let Err(e2) = tokio::fs::rename(&part_path, dest).await {
-			let _ = tokio::fs::remove_file(&part_path).await;
-			return Err(AppError::Other(format!("{e} / {e2}")));
-		}
+	if cancel.is_cancelled() {
+		let _ = tokio::fs::remove_file(&part_path).await;
+		return Err(AppError::Cancelled);
 	}
 
+	commit_temp_file(&part_path, dest).await?;
 	Ok(dest.to_path_buf())
 }
 
@@ -849,8 +895,8 @@ pub async fn download_file(
 	cf_api_key: &str,
 	cancel: &CancellationToken,
 ) -> Result<PathBuf, AppError> {
-	let parsed_url = Url::parse(url)
-		.map_err(|_| AppError::Other("Некорректный URL загрузки.".into()))?;
+	let parsed_url =
+		Url::parse(url).map_err(|_| AppError::Other("Некорректный URL загрузки.".into()))?;
 
 	let mut base_headers = HeaderMap::new();
 	base_headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
@@ -867,7 +913,6 @@ pub async fn download_file(
 		let mut current_url = parsed_url.clone();
 		let mut retry_wait: Option<Duration> = None;
 
-		// 1) Отправка запроса с ручной обработкой редиректов.
 		let resp = 'redir: {
 			let mut got = None;
 			for redir in 0..=MAX_REDIRECTS {
@@ -913,7 +958,7 @@ pub async fn download_file(
 					current_url = current_url
 						.join(loc)
 						.map_err(|_| AppError::Other("Некорректный URL перенаправления.".into()))?;
-					continue; // остаётся относиться к for redir
+					continue;
 				}
 				if !status.is_success() {
 					let err = AppError::Http {
@@ -937,7 +982,9 @@ pub async fn download_file(
 			match got {
 				Some(r) => break 'redir r,
 				None => {
-					if let Some(wait) = retry_wait && attempt + 1 < MAX_ATTEMPTS {
+					if let Some(wait) = retry_wait
+						&& attempt + 1 < MAX_ATTEMPTS
+					{
 						tokio::select! {
 							_ = cancel.cancelled() => return Err(AppError::Cancelled),
 							_ = tokio::time::sleep(wait) => {}
@@ -945,33 +992,36 @@ pub async fn download_file(
 						continue 'attempt;
 					}
 					return Err(
-						last_err.unwrap_or_else(|| AppError::Other("Не удалось скачать файл.".into()))
+						last_err.unwrap_or_else(|| AppError::Other("Не удалось скачать файл.".into())),
 					);
 				}
 			}
 		};
 
-		// 2) Стриминг тела ответа во временный файл.
 		if let Some(parent) = dest.parent() {
 			tokio::fs::create_dir_all(parent).await.map_err(|e| {
 				AppError::Other(format!("Не удалось создать директорию для файла: {e}"))
 			})?;
 		}
 
-		let tmp_path = {
-			let mut p = dest.as_os_str().to_owned();
-			p.push(".part");
-			PathBuf::from(p)
-		};
+		let tmp_path = unique_temp_path(dest, "part");
 
-		let mut file = tokio::fs::File::create(&tmp_path).await.map_err(|e| {
-			AppError::Other(format!("Не удалось создать временный файл: {e}"))
-		})?;
-
-		let stream_res = stream_to_file(resp, &mut file, cancel).await;
+		// Файл создаётся и явно закрывается внутри блока ДО rename/remove (важно для Windows).
+		let stream_res: Result<(), AppError> = async {
+			let mut file = tokio::fs::File::create(&tmp_path).await.map_err(|e| {
+				AppError::Other(format!("Не удалось создать временный файл: {e}"))
+			})?;
+			let res = stream_to_file(resp, &mut file, cancel).await;
+			drop(file);
+			res
+		}
+		.await;
 
 		if let Err(e) = stream_res {
 			let _ = tokio::fs::remove_file(&tmp_path).await;
+			if e.is_cancelled() {
+				return Err(e);
+			}
 			if attempt + 1 < MAX_ATTEMPTS {
 				last_err = Some(e);
 				tokio::select! {
@@ -985,15 +1035,12 @@ pub async fn download_file(
 			return Err(e);
 		}
 
-		// 3) Атомарная подмена целевого файла.
-		if let Err(e) = tokio::fs::rename(&tmp_path, dest).await {
+		if cancel.is_cancelled() {
 			let _ = tokio::fs::remove_file(&tmp_path).await;
-			return Err(AppError::Other(format!(
-				"Не удалось сохранить файл {}: {e}",
-				dest.display()
-			)));
+			return Err(AppError::Cancelled);
 		}
 
+		commit_temp_file(&tmp_path, dest).await?;
 		return Ok(dest.to_path_buf());
 	}
 
@@ -1006,9 +1053,6 @@ async fn stream_to_file(
 	file: &mut tokio::fs::File,
 	cancel: &CancellationToken,
 ) -> Result<(), AppError> {
-	use futures_util::StreamExt;
-	use tokio::io::AsyncWriteExt;
-
 	let mut stream = resp.bytes_stream();
 
 	loop {

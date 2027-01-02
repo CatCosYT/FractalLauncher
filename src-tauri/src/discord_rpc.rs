@@ -8,10 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use crate::l10n;
+
 const RECONNECT_DELAY: Duration = Duration::from_secs(30);
 const RATE_LIMIT_RETRY_DELAY: Duration = Duration::from_secs(2);
 const UPDATE_DEBOUNCE: Duration = Duration::from_millis(500);
-const MAX_FRAME_BYTES: usize = 3 * 1024 * 1024; // 3 145 728 байт
+const MAX_FRAME_BYTES: usize = 3 * 1024 * 1024;
 const MAX_PENDING_FRAMES: usize = 16;
 
 const DEFAULT_APP_NAME: &str = "Fractal Launcher";
@@ -34,7 +36,6 @@ pub struct RpcStatus {
 	pub connected: bool,
 	pub discord: bool,
 	pub lolka: bool,
-	/// "discord+lolka" | "discord" | "lolka"
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub client: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -48,9 +49,7 @@ pub struct RpcStatus {
 #[derive(Debug, Clone, Default)]
 pub struct RpcActivity {
 	pub name: Option<String>,
-	/// 0 – Playing, 2 – Listening, 3 – Watching, 5 – Competing
 	pub activity_type: Option<u8>,
-	/// 0 – name, 1 – state, 2 – details
 	pub status_display_type: Option<u8>,
 	pub details: Option<String>,
 	pub details_url: Option<String>,
@@ -71,7 +70,7 @@ impl RpcActivity {
 	pub fn idle(start_ms: i64) -> Self {
 		Self {
 			name: Some(DEFAULT_APP_NAME.into()),
-			state: Some("Выбирает сборку".into()),
+			state: Some(l10n::t("rpc.idle")),
 			start_timestamp_ms: Some(start_ms),
 			large_image_key: Some("app_logo".into()),
 			large_image_text: Some(DEFAULT_APP_NAME.into()),
@@ -347,7 +346,11 @@ fn is_valid_lolka_image_url(raw: &str) -> bool {
 		&& !host_no_port.ends_with(".local")
 }
 
-fn resolve_image_value(raw: &str, is_lolka: bool, fallback_logo_url: Option<&str>) -> Option<String> {
+fn resolve_image_value(
+	raw: &str,
+	is_lolka: bool,
+	fallback_logo_url: Option<&str>,
+) -> Option<String> {
 	let trimmed = raw.trim();
 	if trimmed.is_empty() {
 		return None;
@@ -644,8 +647,6 @@ fn worker_loop(
 			Err(RecvTimeoutError::Timeout) => {}
 		}
 
-		// Сканируем ВСЕ пайпы 0..10, чтобы найти и Discord, и Lolka X,
-		// независимо от того, кто из них запустился первым.
 		let can_scan = need_scan
 			&& last_scan_attempt
 				.map(|t| t.elapsed() >= RECONNECT_DELAY)
@@ -697,7 +698,10 @@ fn worker_loop(
 					c.dirty = false;
 				}
 				Err(SendError::Disconnected(reason)) => {
-					eprintln!("[rpc:{label}] Соединение на пайпе {} закрыто: {reason}", c.pipe_index);
+					eprintln!(
+						"[rpc:{label}] Соединение на пайпе {} закрыто: {reason}",
+						c.pipe_index
+					);
 					*slot = None;
 					disconnected_any = true;
 				}
@@ -718,8 +722,6 @@ fn scan_missing_clients(
 ) {
 	let paths = candidate_ipc_paths();
 
-	// 1. Если задан отдельный LOLKA_CLIENT_ID и слот Lolka X ещё пуст — сначала ищем Lolka X с ним.
-	//    Это гарантирует прямое подключение к Lolka X даже если Lolka X запустилась первой, а Discord — вторым.
 	if lolka.is_none()
 		&& let Some(ref lolka_id) = cfg.lolka_client_id
 	{
@@ -746,7 +748,6 @@ fn scan_missing_clients(
 		}
 	}
 
-	// 2. Ищем Discord (и Lolka X, если LOLKA_CLIENT_ID не задан и Discord/Lolka оба запущены).
 	let Some(ref discord_id) = cfg.discord_client_id else {
 		return;
 	};
@@ -841,7 +842,12 @@ fn candidate_ipc_paths() -> Vec<String> {
 #[cfg(windows)]
 fn connect_pipe_path(path: &str) -> Option<IpcPipe> {
 	use std::fs::OpenOptions;
-	OpenOptions::new().read(true).write(true).open(path).ok().map(IpcPipe)
+	OpenOptions::new()
+		.read(true)
+		.write(true)
+		.open(path)
+		.ok()
+		.map(IpcPipe)
 }
 
 #[cfg(unix)]

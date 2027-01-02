@@ -132,6 +132,21 @@ pub struct MsaLoginResult {
 	pub owns_game: Option<bool>,
 }
 
+fn html_escape(raw: &str) -> String {
+	let mut out = String::with_capacity(raw.len());
+	for ch in raw.chars() {
+		match ch {
+			'&' => out.push_str("&amp;"),
+			'<' => out.push_str("&lt;"),
+			'>' => out.push_str("&gt;"),
+			'"' => out.push_str("&quot;"),
+			'\'' => out.push_str("&#39;"),
+			_ => out.push(ch),
+		}
+	}
+	out
+}
+
 fn require_client_id() -> Result<String, AppError> {
 	msa_client_id().ok_or_else(|| {
 		AppError::Other(
@@ -289,10 +304,7 @@ pub async fn set_msa_active_cape_for_token(
 	Ok(())
 }
 
-pub async fn hide_msa_cape_for_token(
-	http: &Client,
-	access_token: &str,
-) -> Result<(), String> {
+pub async fn hide_msa_cape_for_token(http: &Client, access_token: &str) -> Result<(), String> {
 	let resp = http
 		.delete(MC_CAPES_ACTIVE_URL)
 		.bearer_auth(access_token)
@@ -326,7 +338,7 @@ async fn cb_handler(
 		{
 			let _ = sender.send(Err(error_msg.clone()));
 		}
-		return Html(CALLBACK_ERROR_HTML.replace("{ERROR}", &error_msg));
+		return Html(CALLBACK_ERROR_HTML.replace("{ERROR}", &html_escape(&error_msg)));
 	}
 	let code = params.get("code").cloned().unwrap_or_default();
 	let state = params.get("state").cloned().unwrap_or_default();
@@ -337,7 +349,7 @@ async fn cb_handler(
 		{
 			let _ = sender.send(Err(error_msg.clone()));
 		}
-		return Html(CALLBACK_ERROR_HTML.replace("{ERROR}", &error_msg));
+		return Html(CALLBACK_ERROR_HTML.replace("{ERROR}", &html_escape(&error_msg)));
 	}
 	if let Ok(mut guard) = shared.tx.lock()
 		&& let Some(sender) = guard.take()
@@ -415,7 +427,10 @@ async fn exchange_code_for_tokens(
 	);
 	let resp = http
 		.post(MSA_TOKEN_URL)
-		.header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+		.header(
+			reqwest::header::CONTENT_TYPE,
+			"application/x-www-form-urlencoded",
+		)
 		.body(body)
 		.timeout(Duration::from_secs(30))
 		.send()
@@ -424,16 +439,29 @@ async fn exchange_code_for_tokens(
 	let status = resp.status();
 	let text = resp.text().await.unwrap_or_default();
 	if !status.is_success() {
-		return Err(AppError::Other(format!("OAuth HTTP {}: {text}", status.as_u16())));
+		return Err(AppError::Other(format!(
+			"OAuth HTTP {}: {text}",
+			status.as_u16()
+		)));
 	}
 	let v: Value = serde_json::from_str(&text)
 		.map_err(|_| AppError::Other("Некорректный ответ от Microsoft OAuth.".into()))?;
-	let access = v.get("access_token").and_then(|x| x.as_str()).unwrap_or("").to_string();
-	let refresh = v.get("refresh_token").and_then(|x| x.as_str()).unwrap_or("").to_string();
+	let access = v
+		.get("access_token")
+		.and_then(|x| x.as_str())
+		.unwrap_or("")
+		.to_string();
+	let refresh = v
+		.get("refresh_token")
+		.and_then(|x| x.as_str())
+		.unwrap_or("")
+		.to_string();
 	let expires_in = v.get("expires_in").and_then(|x| x.as_u64()).unwrap_or(3600);
 	let expires_at = Utc::now().timestamp() + expires_in as i64 - 60;
 	if access.is_empty() {
-		return Err(AppError::Other("Microsoft не вернул access_token.".into()));
+		return Err(AppError::Other(
+			"Microsoft не вернул access_token.".into(),
+		));
 	}
 	Ok((access, refresh, expires_at))
 }
@@ -467,7 +495,11 @@ async fn refresh_msa_tokens(
 	.await?;
 	let v: Value = serde_json::from_str(&text)
 		.map_err(|_| AppError::Other("Некорректный ответ refresh.".into()))?;
-	let access = v.get("access_token").and_then(|x| x.as_str()).unwrap_or("").to_string();
+	let access = v
+		.get("access_token")
+		.and_then(|x| x.as_str())
+		.unwrap_or("")
+		.to_string();
 	let refresh = v
 		.get("refresh_token")
 		.and_then(|x| x.as_str())
@@ -476,7 +508,9 @@ async fn refresh_msa_tokens(
 	let expires_in = v.get("expires_in").and_then(|x| x.as_u64()).unwrap_or(3600);
 	let expires_at = Utc::now().timestamp() + expires_in as i64 - 60;
 	if access.is_empty() {
-		return Err(AppError::Other("Microsoft не вернул access_token при refresh.".into()));
+		return Err(AppError::Other(
+			"Microsoft не вернул access_token при refresh.".into(),
+		));
 	}
 	Ok((access, refresh, expires_at))
 }
@@ -515,7 +549,11 @@ async fn get_xbl_token(http: &Client, msa_access: &str) -> Result<(String, Strin
 	let res: Value = serde_json::from_str(&text)
 		.map_err(|_| AppError::Other("Некорректный ответ Xbox Live.".into()))?;
 
-	let token = res.get("Token").and_then(|x| x.as_str()).unwrap_or("").to_string();
+	let token = res
+		.get("Token")
+		.and_then(|x| x.as_str())
+		.unwrap_or("")
+		.to_string();
 	let xui = res
 		.get("DisplayClaims")
 		.and_then(|d| d.get("xui"))
@@ -528,7 +566,9 @@ async fn get_xbl_token(http: &Client, msa_access: &str) -> Result<(String, Strin
 		.to_string();
 
 	if token.is_empty() || uhs.is_empty() {
-		return Err(AppError::Other("Не удалось получить Xbox Live token.".into()));
+		return Err(AppError::Other(
+			"Не удалось получить Xbox Live token.".into(),
+		));
 	}
 	Ok((token, uhs))
 }
@@ -564,7 +604,9 @@ async fn get_xsts_token(http: &Client, xbl_token: &str) -> Result<String, AppErr
 			.map(|xerr| match xerr {
 				2148916233 => "аккаунт не имеет профиля Xbox (нужно создать).",
 				2148916235 => "аккаунт из региона, где Xbox Live недоступен.",
-				2148916236 | 2148916237 => "требуется подтверждение совершеннолетия (взрослый аккаунт).",
+				2148916236 | 2148916237 => {
+					"требуется подтверждение совершеннолетия (взрослый аккаунт)."
+				}
 				2148916238 => "детский аккаунт — нужно добавить в семейную группу.",
 				_ => "неизвестная ошибка Xbox Live.",
 			})
@@ -583,7 +625,11 @@ async fn get_xsts_token(http: &Client, xbl_token: &str) -> Result<String, AppErr
 
 	let v: Value = serde_json::from_str(&text)
 		.map_err(|_| AppError::Other("Некорректный ответ XSTS.".into()))?;
-	let token = v.get("Token").and_then(|x| x.as_str()).unwrap_or("").to_string();
+	let token = v
+		.get("Token")
+		.and_then(|x| x.as_str())
+		.unwrap_or("")
+		.to_string();
 	if token.is_empty() {
 		return Err(AppError::Other("Пустой XSTS token.".into()));
 	}
@@ -600,10 +646,19 @@ async fn get_minecraft_token(
 	});
 	let cancel = CancellationToken::new();
 	let res = request_json(http, MC_LOGIN_URL, "", Method::POST, Some(&body), &cancel).await?;
-	let access = res.get("access_token").and_then(|x| x.as_str()).unwrap_or("").to_string();
-	let expires_in = res.get("expires_in").and_then(|x| x.as_u64()).unwrap_or(86400);
+	let access = res
+		.get("access_token")
+		.and_then(|x| x.as_str())
+		.unwrap_or("")
+		.to_string();
+	let expires_in = res
+		.get("expires_in")
+		.and_then(|x| x.as_u64())
+		.unwrap_or(86400);
 	if access.is_empty() {
-		return Err(AppError::Other("Minecraft не вернул access_token.".into()));
+		return Err(AppError::Other(
+			"Minecraft не вернул access_token.".into(),
+		));
 	}
 	Ok((access, Utc::now().timestamp() + expires_in as i64 - 60))
 }
@@ -628,7 +683,11 @@ async fn check_game_ownership(http: &Client, mc_token: &str) -> Result<bool, App
 	{
 		Ok(text) => {
 			let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-			let items = v.get("items").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+			let items = v
+				.get("items")
+				.and_then(|x| x.as_array())
+				.cloned()
+				.unwrap_or_default();
 			let has_game = items.iter().any(|i| {
 				let name = i.get("name").and_then(|x| x.as_str()).unwrap_or("");
 				let sig = i.get("signature").and_then(|x| x.as_str()).unwrap_or("");
@@ -668,8 +727,16 @@ async fn get_minecraft_profile(http: &Client, mc_token: &str) -> Result<(String,
 		}
 		return Err(AppError::Other(msg.to_string()));
 	}
-	let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
-	let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+	let name = v
+		.get("name")
+		.and_then(|x| x.as_str())
+		.unwrap_or("")
+		.to_string();
+	let id = v
+		.get("id")
+		.and_then(|x| x.as_str())
+		.unwrap_or("")
+		.to_string();
 	if name.is_empty() || id.is_empty() {
 		return Err(AppError::Other("Пустой профиль Minecraft.".into()));
 	}
@@ -852,7 +919,11 @@ pub async fn get_msa_skin_info_for_token(
 							.unwrap_or("INACTIVE")
 							.to_string(),
 						url,
-						alias: c.get("alias").and_then(|x| x.as_str()).unwrap_or("Cape").to_string(),
+						alias: c
+							.get("alias")
+							.and_then(|x| x.as_str())
+							.unwrap_or("Cape")
+							.to_string(),
 					})
 				})
 				.collect()

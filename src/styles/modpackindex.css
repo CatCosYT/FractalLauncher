@@ -762,3 +762,7 @@
 	font-weight: 700;
 	white-space: nowrap;
 }
+
+.cat-tile:hover .cat-tile-cf-lock {
+	opacity: 0;
+}

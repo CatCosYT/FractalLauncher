@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-	AlertTriangle, ArrowDown, Check, CheckCircle2, ExternalLink, FileText,
-	Lock, Power, ShieldAlert, ShieldCheck, Sparkles, X, ArrowLeft,ChevronDown, 
-	Languages 
+	AlertTriangle, ArrowDown, ArrowLeft, Check, CheckCircle2, ChevronDown,
+	ExternalLink, FileText, Languages, Lock, Power, ShieldAlert, ShieldCheck,
+	Sparkles, X
 } from "lucide-react";
 import { useI18n, type AppLanguage } from "../i18n";
 import { APP_VERSION_FULL } from "../version";
 import "../styles/eula.css";
 import LanguagePickerModal from "./LanguagePickerModal";
-
 
 type Props = {
 	mode?: "gate" | "review";
@@ -17,31 +16,9 @@ type Props = {
 	onLanguageChange?: (lang: AppLanguage) => Promise<void> | void;
 };
 
-const DOCS = [
-	{
-		href: "https://www.minecraft.net/en-us/eula",
-		label: "Minecraft EULA",
-		ru: "Лицензионное соглашение конечного пользователя Mojang",
-		en: "Mojang end user licence agreement"
-	},
-	{
-		href: "https://www.minecraft.net/en-us/usage-guidelines",
-		label: "Usage Guidelines",
-		ru: "Что разрешено и запрещено делать с Minecraft",
-		en: "What you may and may not do with Minecraft"
-	},
-	{
-		href: "https://www.microsoft.com/en-us/servicesagreement",
-		label: "Microsoft Services Agreement",
-		ru: "Условия использования учётной записи Microsoft",
-		en: "Terms covering your Microsoft account"
-	}
-];
-
 export default function EulaGate({ mode = "gate", onAccept, onClose, onLanguageChange }: Props) {
-	const { lang, activeMeta } = useI18n();
+	const { lang, activeMeta, t } = useI18n();
 	const [langPickerOpen, setLangPickerOpen] = useState(false);
-	const ru = lang === "ru";
 	const review = mode === "review";
 
 	const rootRef = useRef<HTMLDivElement | null>(null);
@@ -104,80 +81,19 @@ export default function EulaGate({ mode = "gate", onAccept, onClose, onLanguageC
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [review, langPickerOpen]);
 
+	const sections = useMemo(() => [
+		{ title: t("eula.s1.title"), body: [t("eula.s1.p1"), t("eula.s1.p2")] },
+		{ title: t("eula.s2.title"), body: [t("eula.s2.p1"), t("eula.s2.p2")] },
+		{ title: t("eula.s3.title"), body: [t("eula.s3.p1"), t("eula.s3.p2")] },
+		{ title: t("eula.s4.title"), body: [t("eula.s4.p1"), t("eula.s4.p2")] },
+		{ title: t("eula.s5.title"), body: [t("eula.s5.p1"), t("eula.s5.p2")] }
+	], [t]);
 
-	const sections = useMemo(() => (ru ? [
-		{
-			title: "Неофициальный продукт",
-			body: [
-				"Fractal Launcher — независимый проект с открытым исходным кодом. Он не создан, не одобрен и не связан с Mojang Studios или Microsoft. Minecraft и все связанные торговые марки принадлежат их владельцам.",
-				"Лаунчер лишь помогает устанавливать и запускать игру, которую вы уже приобрели, и управлять профилями, модами и ресурспаками."
-			]
-		},
-		{
-			title: "Лицензия и аккаунты",
-			body: [
-				"Для игры на серверах с проверкой лицензии необходима купленная копия Minecraft и вход через учётную запись Microsoft.",
-				"Оффлайн-профили предназначены только для одиночной игры, локальной сети и серверов без проверки лицензии. Лаунчер не выдаёт лицензию, не обходит защиту и не предоставляет пиратский доступ к игре."
-			]
-		},
-		{
-			title: "Данные и безопасность",
-			body: [
-				"Вход Microsoft выполняется в вашем браузере по протоколу OAuth2 с PKCE — лаунчер никогда не видит ваш пароль. Токены Microsoft и Ely.by хранятся в системном хранилище учётных данных вашей ОС.",
-				"Файлы игры, Java и загрузчиков скачиваются с официальных серверов Mojang, а моды и сборки — с CurseForge и Modrinth. Лаунчер не отправляет вашу статистику и не содержит рекламы."
-			]
-		},
-		{
-			title: "Моды, сборки и ответственность",
-			body: [
-				"Вы сами выбираете, какие сборки, моды, ресурспаки и шейдеры устанавливать. Проверяйте источники файлов и совместимость версий: сторонний контент может повредить миры или работать нестабильно.",
-				"Программа распространяется «как есть», без каких-либо гарантий. Автор не несёт ответственности за потерю миров, данных или блокировки на серверах. Делайте резервные копии профилей."
-			]
-		},
-		{
-			title: "Ваше согласие",
-			body: [
-				"Нажимая «Принять и продолжить», вы подтверждаете, что прочитали Minecraft EULA, правила использования Minecraft и соглашение Microsoft, и соглашаетесь соблюдать их при работе с лаунчером.",
-				"Согласие сохраняется локально на этом устройстве и распространяется на все профили лаунчера. Без него запуск игры невозможен."
-			]
-		}
-	] : [
-		{
-			title: "Unofficial product",
-			body: [
-				"Fractal Launcher is an independent open-source project. It is not created, approved by, or associated with Mojang Studios or Microsoft. Minecraft and all related trademarks belong to their owners.",
-				"The launcher only helps you install and run a game you already own, and manage profiles, mods and resource packs."
-			]
-		},
-		{
-			title: "Licence and accounts",
-			body: [
-				"Playing on servers with online verification requires a purchased copy of Minecraft and a Microsoft account sign-in.",
-				"Offline profiles are intended for singleplayer, LAN and servers without online verification only. The launcher does not grant a licence, bypass protection or provide pirated access to the game."
-			]
-		},
-		{
-			title: "Data and security",
-			body: [
-				"Microsoft sign-in happens in your browser using OAuth2 with PKCE — the launcher never sees your password. Microsoft and Ely.by tokens are stored in your operating system credential store.",
-				"Game files, Java and loaders are downloaded from official Mojang servers; mods and packs come from CurseForge and Modrinth. The launcher sends no telemetry and contains no advertising."
-			]
-		},
-		{
-			title: "Mods, packs and responsibility",
-			body: [
-				"You choose which modpacks, mods, resource packs and shaders to install. Verify file sources and version compatibility: third-party content can corrupt worlds or behave unpredictably.",
-				"The software is provided “as is”, without warranty of any kind. The author is not liable for lost worlds, data or server bans. Keep backups of your profiles."
-			]
-		},
-		{
-			title: "Your consent",
-			body: [
-				"By pressing “Accept and continue” you confirm that you have read the Minecraft EULA, the Minecraft Usage Guidelines and the Microsoft Services Agreement, and agree to follow them while using this launcher.",
-				"Consent is stored locally on this device and applies to every launcher profile. Without it the game cannot be launched."
-			]
-		}
-	]), [ru]);
+	const docs = useMemo(() => [
+		{ href: "https://www.minecraft.net/en-us/eula", label: "Minecraft EULA", desc: t("eula.doc.eula") },
+		{ href: "https://www.minecraft.net/en-us/usage-guidelines", label: t("eula.doc.guidelinesLabel"), desc: t("eula.doc.guidelines") },
+		{ href: "https://www.microsoft.com/en-us/servicesagreement", label: t("eula.doc.msaLabel"), desc: t("eula.doc.msa") }
+	], [t]);
 
 	const readDone = progress >= 0.985;
 	const canAccept = review || (checked && readDone);
@@ -191,7 +107,7 @@ export default function EulaGate({ mode = "gate", onAccept, onClose, onLanguageC
 		try {
 			await onAccept();
 		} catch (e: any) {
-			setError(e?.message || (ru ? "Не удалось сохранить согласие. Попробуйте ещё раз." : "Could not save your consent. Please try again."));
+			setError(e?.message || t("eula.saveFailed"));
 			setBusy(false);
 		}
 	};
@@ -252,39 +168,35 @@ export default function EulaGate({ mode = "gate", onAccept, onClose, onLanguageC
 					</div>
 
 					<span className="eula-eyebrow">
-						<i />{review ? (ru ? "ДОКУМЕНТ" : "DOCUMENT") : (ru ? "ПЕРВЫЙ ЗАПУСК · ОБЯЗАТЕЛЬНО" : "FIRST RUN · REQUIRED")}
+						<i />{review ? t("eula.eyebrowReview") : t("eula.eyebrow")}
 					</span>
 					<h1 id="eula-title">
 						{review
-							? (ru ? "Условия использования" : "Usage terms")
-							: (ru ? <>Прежде чем<br /><em>начать игру</em></> : <>Before you<br /><em>start playing</em></>)}
+							? t("eula.titleReview")
+							: <>{t("eula.title1")}<br /><em>{t("eula.title2")}</em></>}
 					</h1>
-					<p className="eula-lead">
-						{ru
-							? "Каждый пользователь лаунчера обязан принять условия Minecraft. Это занимает меньше минуты и сохраняется на этом устройстве."
-							: "Every launcher user must accept the Minecraft terms. It takes less than a minute and is stored on this device."}
-					</p>
+					<p className="eula-lead">{t("eula.lead")}</p>
 
 					<ul className="eula-points">
-						<li><ShieldCheck size={15} /><span>{ru ? "Лицензионный вход через Microsoft" : "Licensed Microsoft sign-in"}</span></li>
-						<li><Lock size={15} /><span>{ru ? "Пароли не хранятся в лаунчере" : "Passwords are never stored"}</span></li>
-						<li><Sparkles size={15} /><span>{ru ? "Без рекламы и телеметрии" : "No ads, no telemetry"}</span></li>
+						<li><ShieldCheck size={15} /><span>{t("eula.point1")}</span></li>
+						<li><Lock size={15} /><span>{t("eula.point2")}</span></li>
+						<li><Sparkles size={15} /><span>{t("eula.point3")}</span></li>
 					</ul>
 
 					<div className="eula-lang">
-						<span>{ru ? "Язык документа" : "Document language"}</span>
+						<span>{t("eula.docLang")}</span>
 						<div className="eula-lang-pills">
 							<button
-									type="button"
-									className="fxs-lang-trigger-sm"
-									onClick={() => setLangPickerOpen(true)}
-									title={activeMeta?.nativeName || lang}
-								>
-									<Languages size={14} />
-									<b>{activeMeta?.badge || lang.toUpperCase()}</b>
-									<span>{activeMeta?.nativeName || lang}</span>
-									<ChevronDown size={13} />
-								</button>
+								type="button"
+								className="fxs-lang-trigger-sm"
+								onClick={() => setLangPickerOpen(true)}
+								title={activeMeta?.nativeName || lang}
+							>
+								<Languages size={14} />
+								<b>{activeMeta?.badge || lang.toUpperCase()}</b>
+								<span>{activeMeta?.nativeName || lang}</span>
+								<ChevronDown size={13} />
+							</button>
 						</div>
 					</div>
 
@@ -299,18 +211,14 @@ export default function EulaGate({ mode = "gate", onAccept, onClose, onLanguageC
 					{declined ? (
 						<div className="eula-declined">
 							<div className="eula-declined-ico"><AlertTriangle size={24} /></div>
-							<h2>{ru ? "Запуск невозможен" : "Cannot continue"}</h2>
-							<p>
-								{ru
-									? "Без принятия Minecraft EULA и правил использования лаунчер не может запускать игру и профили. Вы можете вернуться к документу и принять условия или закрыть лаунчер."
-									: "Without accepting the Minecraft EULA and usage guidelines the launcher cannot start the game or any profile. You can return to the document and accept, or close the launcher."}
-							</p>
+							<h2>{t("eula.declined.title")}</h2>
+							<p>{t("eula.declined.text")}</p>
 							<div className="eula-declined-actions">
 								<button type="button" className="eula-btn ghost" onClick={() => setDeclined(false)}>
-									<ArrowLeft size={15} />{ru ? "Вернуться к условиям" : "Back to the terms"}
+									<ArrowLeft size={15} />{t("eula.declined.back")}
 								</button>
 								<button type="button" className="eula-btn danger" onClick={() => void quit()}>
-									<Power size={15} />{ru ? "Закрыть лаунчер" : "Close launcher"}
+									<Power size={15} />{t("eula.declined.quit")}
 								</button>
 							</div>
 						</div>
@@ -319,15 +227,15 @@ export default function EulaGate({ mode = "gate", onAccept, onClose, onLanguageC
 							<header className="eula-panel-head">
 								<div className="eula-panel-title">
 									<ShieldAlert size={17} />
-									<b>{ru ? "Уведомление и условия" : "Notice and terms"}</b>
+									<b>{t("eula.notice")}</b>
 								</div>
 								<div className="eula-head-right">
 									<span className={`eula-read-badge ${readDone ? "done" : ""}`}>
 										{readDone ? <CheckCircle2 size={12} /> : <FileText size={12} />}
-										{ru ? "Прочитано" : "Read"} {Math.round(progress * 100)}%
+										{t("eula.read", { n: Math.round(progress * 100) })}
 									</span>
 									{review && (
-										<button type="button" className="eula-icon-btn" title={ru ? "Закрыть" : "Close"} onClick={() => onClose?.()}>
+										<button type="button" className="eula-icon-btn" title={t("common.close")} onClick={() => onClose?.()}>
 											<X size={17} />
 										</button>
 									)}
@@ -335,26 +243,24 @@ export default function EulaGate({ mode = "gate", onAccept, onClose, onLanguageC
 							</header>
 
 							<div className="eula-scroll" ref={scrollRef} onScroll={measure}>
-								<div className="eula-legal">
-									NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
-								</div>
+								<div className="eula-legal">{t("eula.legal")}</div>
 
 								{sections.map((s, i) => (
-									<article className="eula-sec" key={s.title}>
+									<article className="eula-sec" key={i}>
 										<h3><span>{String(i + 1).padStart(2, "0")}</span>{s.title}</h3>
 										{s.body.map((p, k) => <p key={k}>{p}</p>)}
 									</article>
 								))}
 
 								<article className="eula-sec">
-									<h3><span>06</span>{ru ? "Официальные документы" : "Official documents"}</h3>
+									<h3><span>06</span>{t("eula.s6.title")}</h3>
 									<div className="eula-docs">
-										{DOCS.map(d => (
+										{docs.map(d => (
 											<a key={d.href} href={d.href} target="_blank" rel="noreferrer">
 												<span className="eula-doc-ico"><ExternalLink size={14} /></span>
 												<span className="eula-doc-meta">
 													<b>{d.label}</b>
-													<small>{ru ? d.ru : d.en}</small>
+													<small>{d.desc}</small>
 												</span>
 											</a>
 										))}
@@ -363,7 +269,7 @@ export default function EulaGate({ mode = "gate", onAccept, onClose, onLanguageC
 
 								<div className="eula-end">
 									<CheckCircle2 size={14} />
-									{ru ? "Вы дочитали документ до конца." : "You have reached the end of the document."}
+									{t("eula.end")}
 								</div>
 							</div>
 
@@ -376,11 +282,7 @@ export default function EulaGate({ mode = "gate", onAccept, onClose, onLanguageC
 									<label className={`eula-consent ${checked ? "on" : ""}`}>
 										<input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />
 										<span className="eula-box"><Check size={13} /></span>
-										<span>
-											{ru
-												? "Я прочитал(а) Minecraft EULA, правила использования и соглашение Microsoft и принимаю их."
-												: "I have read the Minecraft EULA, the Usage Guidelines and the Microsoft agreement, and I accept them."}
-										</span>
+										<span>{t("eula.consent")}</span>
 									</label>
 								)}
 
@@ -388,14 +290,14 @@ export default function EulaGate({ mode = "gate", onAccept, onClose, onLanguageC
 
 								{!review && !readDone && (
 									<button type="button" className="eula-scroll-hint" onClick={scrollToEnd}>
-										<ArrowDown size={13} />{ru ? "Прокрутите документ до конца, чтобы принять" : "Scroll to the end to accept"}
+										<ArrowDown size={13} />{t("eula.scrollHint")}
 									</button>
 								)}
 
 								<div className="eula-actions">
 									{!review && (
 										<button type="button" className="eula-btn ghost" disabled={busy} onClick={() => setDeclined(true)}>
-											{ru ? "Отклонить" : "Decline"}
+											{t("eula.decline")}
 										</button>
 									)}
 									<button
@@ -406,17 +308,15 @@ export default function EulaGate({ mode = "gate", onAccept, onClose, onLanguageC
 									>
 										{busy ? <span className="eula-spinner" /> : review ? <X size={15} /> : <Check size={16} />}
 										{busy
-											? (ru ? "Сохраняем..." : "Saving...")
+											? t("eula.saving")
 											: review
-												? (ru ? "Закрыть" : "Close")
-												: (ru ? "Принять и продолжить" : "Accept and continue")}
+												? t("common.close")
+												: t("eula.acceptBtn")}
 									</button>
 								</div>
 
 								<p className="eula-foot-note">
-									{review
-										? (ru ? "Условия уже приняты на этом устройстве." : "These terms are already accepted on this device.")
-										: (ru ? "Согласие хранится локально и действует для всех профилей лаунчера." : "Consent is stored locally and applies to every launcher profile.")}
+									{review ? t("eula.footNoteReview") : t("eula.footNote")}
 								</p>
 							</footer>
 						</>

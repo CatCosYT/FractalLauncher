@@ -6,7 +6,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AppState, UserSettingsPatch};
-use crate::utils::resolve_safe_sub_path;
+use crate::utils::{atomic_write_string, resolve_safe_sub_path};
 
 pub const BUILTIN_IDS: [&str; 2] = ["ru", "en"];
 const MAX_KEYS: usize = 6000;
@@ -105,8 +105,6 @@ pub struct SyncDefaultsResult {
 	pub languages: Vec<LanguageMeta>,
 }
 
-
-
 pub fn normalize_language_id(raw: &str) -> Option<String> {
 	let s = raw.trim();
 	if s.len() < 2 || s.len() > 20 {
@@ -117,7 +115,8 @@ pub fn normalize_language_id(raw: &str) -> Option<String> {
 	if !(2..=3).contains(&base.len()) || !base.chars().all(|c| c.is_ascii_lowercase()) {
 		return None;
 	}
-	if !parts.all(|p| !p.is_empty() && p.len() <= 8 && p.chars().all(|c| c.is_ascii_alphanumeric())) {
+	if !parts.all(|p| !p.is_empty() && p.len() <= 8 && p.chars().all(|c| c.is_ascii_alphanumeric()))
+	{
 		return None;
 	}
 	Some(s.to_string())
@@ -125,7 +124,10 @@ pub fn normalize_language_id(raw: &str) -> Option<String> {
 
 fn validate_strings(map: &BTreeMap<String, String>) -> Result<(), String> {
 	if map.len() > MAX_KEYS {
-		return Err(format!("Слишком много ключей: {} (лимит {MAX_KEYS}).", map.len()));
+		return Err(format!(
+			"Слишком много ключей: {} (лимит {MAX_KEYS}).",
+			map.len()
+		));
 	}
 	for (k, v) in map {
 		if k.trim().is_empty() || k.len() > MAX_KEY_LEN {
@@ -141,8 +143,6 @@ fn validate_strings(map: &BTreeMap<String, String>) -> Result<(), String> {
 	Ok(())
 }
 
-
-
 fn lock(state: &AppState) -> std::sync::MutexGuard<'_, ()> {
 	state.languages_lock.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -157,7 +157,8 @@ fn ensure_dirs(state: &AppState) -> Result<(), String> {
 }
 
 fn pack_path(state: &AppState, id: &str) -> Result<PathBuf, String> {
-	let id = normalize_language_id(id).ok_or_else(|| "Некорректный код языка (пример: ru, en, uk, pt-BR).".to_string())?;
+	let id = normalize_language_id(id)
+		.ok_or_else(|| "Некорректный код языка (пример: ru, en, uk, pt-BR).".to_string())?;
 	resolve_safe_sub_path(&state.locales_dir(), &format!("{id}.json"))
 }
 
@@ -166,23 +167,13 @@ fn default_path(state: &AppState, id: &str) -> Result<PathBuf, String> {
 	resolve_safe_sub_path(&defaults_dir(state), &format!("{id}.json"))
 }
 
-fn atomic_write(path: &Path, contents: &str) -> Result<(), String> {
-	if let Some(parent) = path.parent() {
-		fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-	}
-	let tmp = path.with_extension("tmp");
-	fs::write(&tmp, contents).map_err(|e| e.to_string())?;
-	if path.exists() {
-		let _ = fs::copy(path, path.with_extension("bak"));
-	}
-	fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-	Ok(())
-}
-
 fn read_pack_at(path: &Path, id_hint: &str) -> Result<LanguagePack, String> {
 	let meta = fs::metadata(path).map_err(|e| e.to_string())?;
 	if meta.len() > MAX_FILE_BYTES {
-		return Err(format!("Файл языка больше {} МБ.", MAX_FILE_BYTES / 1024 / 1024));
+		return Err(format!(
+			"Файл языка больше {} МБ.",
+			MAX_FILE_BYTES / 1024 / 1024
+		));
 	}
 	let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
 	let mut pack: LanguagePack = serde_json::from_str(&raw)
@@ -205,10 +196,14 @@ fn read_pack_at(path: &Path, id_hint: &str) -> Result<LanguagePack, String> {
 	Ok(pack)
 }
 
+fn write_pack_to(path: &Path, pack: &LanguagePack) -> Result<(), String> {
+	let json = serde_json::to_string_pretty(pack).map_err(|e| e.to_string())?;
+	atomic_write_string(path, &json, true)
+}
+
 fn write_pack(state: &AppState, pack: &LanguagePack) -> Result<(), String> {
 	let path = pack_path(state, &pack.id)?;
-	let json = serde_json::to_string_pretty(pack).map_err(|e| e.to_string())?;
-	atomic_write(&path, &json)
+	write_pack_to(&path, pack)
 }
 
 fn scan(state: &AppState) -> (Vec<LanguagePack>, Vec<String>) {
@@ -222,10 +217,17 @@ fn scan(state: &AppState) -> (Vec<LanguagePack>, Vec<String>) {
 		if !path.is_file() {
 			continue;
 		}
-		if path.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("json")) != Some(true) {
+		if path
+			.extension()
+			.and_then(|s| s.to_str())
+			.map(|s| s.eq_ignore_ascii_case("json"))
+			!= Some(true)
+		{
 			continue;
 		}
-		let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+		let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+			continue;
+		};
 		let Some(id) = normalize_language_id(stem) else {
 			broken.push(entry.file_name().to_string_lossy().into_owned());
 			continue;
@@ -245,10 +247,10 @@ fn scan(state: &AppState) -> (Vec<LanguagePack>, Vec<String>) {
 }
 
 fn reference_keys(state: &AppState, packs: &[LanguagePack]) -> (String, BTreeSet<String>) {
-	if let Ok(p) = default_path(state, "en") {
-		if let Ok(pack) = read_pack_at(&p, "en") {
-			return ("en".into(), pack.strings.keys().cloned().collect());
-		}
+	if let Ok(p) = default_path(state, "en")
+		&& let Ok(pack) = read_pack_at(&p, "en")
+	{
+		return ("en".into(), pack.strings.keys().cloned().collect());
 	}
 	for id in ["en", "ru"] {
 		if let Some(p) = packs.iter().find(|p| p.id == id) {
@@ -263,7 +265,10 @@ fn reference_keys(state: &AppState, packs: &[LanguagePack]) -> (String, BTreeSet
 }
 
 fn meta_of(pack: &LanguagePack, reference: &BTreeSet<String>, active: &str) -> LanguageMeta {
-	let missing = reference.iter().filter(|k| !pack.strings.contains_key(*k)).count();
+	let missing = reference
+		.iter()
+		.filter(|k| !pack.strings.contains_key(*k))
+		.count();
 	let total = reference.len();
 	let coverage = if total == 0 {
 		100
@@ -288,8 +293,6 @@ fn meta_of(pack: &LanguagePack, reference: &BTreeSet<String>, active: &str) -> L
 	}
 }
 
-
-
 pub fn is_installed(state: &AppState, id: &str) -> bool {
 	pack_path(state, id).map(|p| p.is_file()).unwrap_or(false)
 }
@@ -304,7 +307,11 @@ pub fn active_id(state: &AppState) -> String {
 			return id.into();
 		}
 	}
-	scan(state).0.first().map(|p| p.id.clone()).unwrap_or_else(|| "ru".into())
+	scan(state)
+		.0
+		.first()
+		.map(|p| p.id.clone())
+		.unwrap_or_else(|| "ru".into())
 }
 
 pub fn list(state: &AppState) -> LanguageList {
@@ -333,10 +340,19 @@ pub fn get(state: &AppState, id: &str) -> Result<LanguagePack, String> {
 }
 
 pub fn missing_keys(state: &AppState, id: &str) -> Result<Vec<String>, String> {
-	let pack = get(state, id)?;
+	let _g = lock(state);
+	let path = pack_path(state, id)?;
+	if !path.is_file() {
+		return Err(format!("Язык «{id}» не найден в папке локалей."));
+	}
+	let id = normalize_language_id(id).unwrap();
+	let pack = read_pack_at(&path, &id)?;
 	let (packs, _) = scan(state);
 	let (_, reference) = reference_keys(state, &packs);
-	Ok(reference.into_iter().filter(|k| !pack.strings.contains_key(k)).collect())
+	Ok(reference
+		.into_iter()
+		.filter(|k| !pack.strings.contains_key(k))
+		.collect())
 }
 
 pub fn save(state: &AppState, mut pack: LanguagePack) -> Result<LanguageMeta, String> {
@@ -354,7 +370,11 @@ pub fn save(state: &AppState, mut pack: LanguagePack) -> Result<LanguageMeta, St
 	if pack.badge.trim().is_empty() {
 		pack.badge = id.chars().take(2).collect::<String>().to_uppercase();
 	}
-	pack.direction = if pack.direction == "rtl" { "rtl".into() } else { "ltr".into() };
+	pack.direction = if pack.direction == "rtl" {
+		"rtl".into()
+	} else {
+		"ltr".into()
+	};
 	pack.builtin = BUILTIN_IDS.contains(&id.as_str());
 	pack.file_name = format!("{id}.json");
 	let prev_version = pack_path(state, &id)
@@ -373,9 +393,12 @@ pub fn save(state: &AppState, mut pack: LanguagePack) -> Result<LanguageMeta, St
 }
 
 pub fn create(state: &AppState, args: LanguageCreateArgs) -> Result<LanguageMeta, String> {
-	let id = normalize_language_id(&args.id).ok_or_else(|| "Некорректный код языка (пример: uk, de, pt-BR).".to_string())?;
+	let id = normalize_language_id(&args.id)
+		.ok_or_else(|| "Некорректный код языка (пример: uk, de, pt-BR).".to_string())?;
 	if is_installed(state, &id) {
-		return Err(format!("Язык «{id}» уже существует. Откройте его для редактирования."));
+		return Err(format!(
+			"Язык «{id}» уже существует. Откройте его для редактирования."
+		));
 	}
 	let strings = if let Some(map) = args.strings {
 		map
@@ -404,7 +427,9 @@ pub fn create(state: &AppState, args: LanguageCreateArgs) -> Result<LanguageMeta
 pub fn delete(state: &AppState, id: &str) -> Result<LanguageList, String> {
 	let id = normalize_language_id(id).ok_or_else(|| "Некорректный код языка.".to_string())?;
 	if BUILTIN_IDS.contains(&id.as_str()) {
-		return Err("Встроенный язык нельзя удалить — его можно сбросить к исходному.".into());
+		return Err(
+			"Встроенный язык нельзя удалить — его можно сбросить к исходному.".into(),
+		);
 	}
 	{
 		let _g = lock(state);
@@ -415,8 +440,19 @@ pub fn delete(state: &AppState, id: &str) -> Result<LanguageList, String> {
 		}
 	}
 	if state.read_settings().language == id {
-		let fallback = if is_installed(state, "ru") { "ru".to_string() } else { scan(state).0.first().map(|p| p.id.clone()).unwrap_or_else(|| "ru".into()) };
-		let _ = state.update_settings(UserSettingsPatch { language: Some(fallback), ..Default::default() });
+		let fallback = if is_installed(state, "ru") {
+			"ru".to_string()
+		} else {
+			scan(state)
+				.0
+				.first()
+				.map(|p| p.id.clone())
+				.unwrap_or_else(|| "ru".into())
+		};
+		let _ = state.update_settings(UserSettingsPatch {
+			language: Some(fallback),
+			..Default::default()
+		});
 	}
 	Ok(list(state))
 }
@@ -430,7 +466,11 @@ pub fn reset(state: &AppState, id: &str) -> Result<LanguagePack, String> {
 	}
 	let mut pack = read_pack_at(&src, &id)?;
 	let dst = pack_path(state, &id)?;
-	let prev = if dst.is_file() { read_pack_at(&dst, &id).map(|p| p.version).unwrap_or(0) } else { 0 };
+	let prev = if dst.is_file() {
+		read_pack_at(&dst, &id).map(|p| p.version).unwrap_or(0)
+	} else {
+		0
+	};
 	pack.version = prev + 1;
 	pack.updated_at = Utc::now().to_rfc3339();
 	write_pack(state, &pack)?;
@@ -442,13 +482,21 @@ pub fn set_active(state: &AppState, id: &str) -> Result<LanguageList, String> {
 	if !is_installed(state, &id) {
 		return Err(format!("Язык «{id}» не установлен."));
 	}
-	state.update_settings(UserSettingsPatch { language: Some(id), ..Default::default() })?;
+	state.update_settings(UserSettingsPatch {
+		language: Some(id),
+		..Default::default()
+	})?;
 	Ok(list(state))
 }
 
-/// Раскладывает словари фронтенда по файлам и ДОБАВЛЯЕТ недостающие ключи,
-/// никогда не перезаписывая пользовательские правки.
-pub fn sync_defaults(state: &AppState, seeds: BTreeMap<String, LanguageSeed>) -> Result<SyncDefaultsResult, String> {
+/// Раскладывает словари фронтенда по файлам:
+/// - эталон в `defaults/{id}.json` всегда синхронизируется с актуальным seed;
+/// - в рабочую копию `{id}.json` ДОБАВЛЯЮТСЯ только недостающие ключи,
+///   никогда не перезаписывая пользовательские правки.
+pub fn sync_defaults(
+	state: &AppState,
+	seeds: BTreeMap<String, LanguageSeed>,
+) -> Result<SyncDefaultsResult, String> {
 	let _g = lock(state);
 	ensure_dirs(state)?;
 	let mut created = Vec::new();
@@ -456,40 +504,65 @@ pub fn sync_defaults(state: &AppState, seeds: BTreeMap<String, LanguageSeed>) ->
 	let mut added_total = 0usize;
 
 	for (raw_id, seed) in seeds {
-		let Some(id) = normalize_language_id(&raw_id) else { continue };
+		let Some(id) = normalize_language_id(&raw_id) else {
+			continue;
+		};
 		validate_strings(&seed.strings)?;
 		let name = seed.name.unwrap_or_else(|| id.clone());
 		let english_name = seed.english_name.unwrap_or_else(|| name.clone());
-		let badge = seed.badge.unwrap_or_else(|| id.chars().take(2).collect::<String>().to_uppercase());
-		let direction: String = if seed.direction.as_deref() == Some("rtl") { "rtl".into() } else { "ltr".into() };
+		let badge = seed
+			.badge
+			.unwrap_or_else(|| id.chars().take(2).collect::<String>().to_uppercase());
+		let direction: String = if seed.direction.as_deref() == Some("rtl") {
+			"rtl".into()
+		} else {
+			"ltr".into()
+		};
 
-		// эталон для сброса
+		// Эталон для сброса всегда обновляется при изменении встроенных переводов
 		let dpath = default_path(state, &id)?;
-		let mut pristine = if dpath.is_file() { read_pack_at(&dpath, &id)? } else {
-			LanguagePack {
-				id: id.clone(), name: name.clone(), english_name: english_name.clone(),
-				badge: badge.clone(), direction: direction.clone(), strings: BTreeMap::new(),
-				version: 1, updated_at: Utc::now().to_rfc3339(), builtin: false, file_name: String::new(),
+		let existing_pristine = if dpath.is_file() {
+			read_pack_at(&dpath, &id).ok()
+		} else {
+			None
+		};
+		let pristine_changed = match &existing_pristine {
+			None => true,
+			Some(p) => {
+				p.strings != seed.strings
+					|| p.name != name
+					|| p.english_name != english_name
+					|| p.badge != badge
+					|| p.direction != direction
 			}
 		};
-		let mut pristine_added = 0usize;
-		for (k, v) in &seed.strings {
-			if !pristine.strings.contains_key(k) {
-				pristine.strings.insert(k.clone(), v.clone());
-				pristine_added += 1;
-			}
-		}
-		if !dpath.is_file() || pristine_added > 0 {
-			pristine.updated_at = Utc::now().to_rfc3339();
+		if pristine_changed {
+			let pristine = LanguagePack {
+				id: id.clone(),
+				name: name.clone(),
+				english_name: english_name.clone(),
+				badge: badge.clone(),
+				direction: direction.clone(),
+				strings: seed.strings.clone(),
+				version: existing_pristine.map(|p| p.version + 1).unwrap_or(1),
+				updated_at: Utc::now().to_rfc3339(),
+				builtin: BUILTIN_IDS.contains(&id.as_str()),
+				file_name: format!("{id}.json"),
+			};
 			write_pack_to(&dpath, &pristine)?;
 		}
 
-		// рабочая копия
+		// Рабочая копия: добавляем только отсутствующие ключи
 		let path = pack_path(state, &id)?;
 		if !path.is_file() {
 			let pack = LanguagePack {
-				id: id.clone(), name, english_name, badge, direction,
-				strings: seed.strings.clone(), version: 1,
+				id: id.clone(),
+				name,
+				english_name,
+				badge,
+				direction,
+				strings: seed.strings.clone(),
+				version: 1,
 				updated_at: Utc::now().to_rfc3339(),
 				builtin: BUILTIN_IDS.contains(&id.as_str()),
 				file_name: format!("{id}.json"),
@@ -516,12 +589,12 @@ pub fn sync_defaults(state: &AppState, seeds: BTreeMap<String, LanguageSeed>) ->
 	}
 
 	drop(_g);
-	Ok(SyncDefaultsResult { created, updated, added_keys: added_total, languages: list(state).languages })
-}
-
-fn write_pack_to(path: &Path, pack: &LanguagePack) -> Result<(), String> {
-	let json = serde_json::to_string_pretty(pack).map_err(|e| e.to_string())?;
-	atomic_write(path, &json)
+	Ok(SyncDefaultsResult {
+		created,
+		updated,
+		added_keys: added_total,
+		languages: list(state).languages,
+	})
 }
 
 pub fn import(state: &AppState, file_path: &str, replace: bool) -> Result<LanguageMeta, String> {
@@ -531,11 +604,18 @@ pub fn import(state: &AppState, file_path: &str, replace: bool) -> Result<Langua
 	}
 	let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("");
 	let raw = fs::read_to_string(&src).map_err(|e| e.to_string())?;
-	let probe: LanguagePack = serde_json::from_str(&raw).map_err(|e| format!("Некорректный JSON языка: {e}"))?;
-	let id = normalize_language_id(if probe.id.trim().is_empty() { stem } else { &probe.id })
-		.ok_or_else(|| "В файле нет корректного поля id.".to_string())?;
+	let probe: LanguagePack =
+		serde_json::from_str(&raw).map_err(|e| format!("Некорректный JSON языка: {e}"))?;
+	let id = normalize_language_id(if probe.id.trim().is_empty() {
+		stem
+	} else {
+		&probe.id
+	})
+	.ok_or_else(|| "В файле нет корректного поля id.".to_string())?;
 	if is_installed(state, &id) && !replace {
-		return Err(format!("Язык «{id}» уже установлен. Включите замену, чтобы перезаписать."));
+		return Err(format!(
+			"Язык «{id}» уже установлен. Включите замену, чтобы перезаписать."
+		));
 	}
 	save(state, LanguagePack { id, ..probe })
 }

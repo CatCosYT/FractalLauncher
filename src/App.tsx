@@ -30,8 +30,9 @@ import type {
 	InstalledInstanceMeta, InstalledLoaderInfo, InstallProgress, JavaRuntimeInfo, LoaderType,
 	LoaderVersionOption, ProfileAssetItem, ProfileModItem, RuntimeProgress,
 	StorageStats, SystemHardwareInfo, UnifiedSkinInfo, AppLanguage, AppUpdateInfo,
-	MpiModpackItem, MpiModpackModEntry
+	MpiModpackItem, MpiModpackModEntry, DependencyPlan
 } from "./vite-env";
+import { CrashAnalyzerPanel, DependenciesModal, ExportModpackModal } from "./components/PackToolsModals";
 
 type Kind = "modpacks" | "mods" | "resourcepacks" | "shaders";
 type Page = "home" | "catalog" | "instances" | "profile";
@@ -228,7 +229,6 @@ function dedupeCatalogEntries(entries: CatalogEntry[], preferred: Provider, cros
 	}
 	return out;
 }
-
 
 function mapSortToModrinth(sortId: number): "relevance" | "downloads" | "follows" | "newest" | "updated" {
 	if (sortId === 2) return "follows";
@@ -699,7 +699,7 @@ const DescriptionEditor = memo(function DescriptionEditor({ value, onChange, pla
 	);
 });
 
-type InstMenuAction = "folder" | "duplicate" | "shortcut" | "settings" | "delete";
+type InstMenuAction = "folder" | "duplicate" | "shortcut" | "settings" | "delete" | "export";
 
 function InstanceActionsMenu({ inst, anchorRect, animMode, duplicating, onClose, onAction, onPickIcon, onResetIcon }: {
 	inst: InstalledInstance; anchorRect: DOMRect; animMode: AnimationsMode; duplicating: boolean;
@@ -715,6 +715,7 @@ function InstanceActionsMenu({ inst, anchorRect, animMode, duplicating, onClose,
 		{ key: "folder", label: tr("menu.folder"), icon: FolderOpen, action: "folder" },
 		{ key: "icon", label: tr("menu.icon"), icon: ImagePlus, submenu: true },
 		{ key: "duplicate", label: duplicating ? tr("menu.duplicating") : tr("menu.duplicate"), icon: Copy, action: "duplicate", disabled: duplicating, busy: duplicating },
+		{ key: "export", label: tr("menu.export"), icon: Upload, action: "export" },
 		{ key: "shortcut", label: tr("menu.shortcut"), icon: ExternalLink, action: "shortcut" },
 		{ key: "settings", label: tr("menu.settings"), icon: Settings, action: "settings" },
 		{ key: "delete", label: tr("menu.delete"), icon: Trash2, action: "delete", danger: true, disabled: Boolean(inst.running) }
@@ -835,8 +836,7 @@ export default function App() {
 	const toast = useToast();
 	const [tasks, setTasks] = useState<DownloadTask[]>([]);
 	const [dlDrawerOpen, setDlDrawerOpen] = useState(false);
-	const { setLang, t: tr, languages, locale, lang } = useI18n();
-	const isRu = lang.startsWith("ru");
+	const { setLang, t: tr, languages, locale } = useI18n();
 	const [settingsTab, setSettingsTab] = useState<SettingsTabId>("general");
 	const [autoOpenAuth, setAutoOpenAuth] = useState(false);
 
@@ -895,6 +895,10 @@ export default function App() {
 	const [updateModalOpen, setUpdateModalOpen] = useState(false);
 	const [updateModalFocusFile, setUpdateModalFocusFile] = useState<string | null>(null);
 
+	const [depsModal, setDepsModal] = useState<{ instanceId: string; title?: string; plan?: DependencyPlan | null } | null>(null);
+	const [exportInstanceId, setExportInstanceId] = useState<string | null>(null);
+	const [crashRefreshTick, setCrashRefreshTick] = useState(0);
+
 	function openEntryVersionPicker(entry: CatalogEntry, targetKind: Kind, mode: "install" | "download", forProfile?: InstalledInstance | null) {
 		if (entry.provider === "modpackindex") return;
 		const targetInst = forProfile ?? (targetKind !== "modpacks" ? instances.find(x => x.id === targetInstanceId) : null);
@@ -924,250 +928,293 @@ export default function App() {
 	}
 
 	async function handleVersionPickerConfirm(
-		picked: PickerVersionItem,
-		mode: "install" | "download",
-		rawProject: any,
-		provider: "curseforge" | "modrinth",
-		projectId: string | number
+	    picked: PickerVersionItem,
+	    mode: "install" | "download",
+	    rawProject: any,
+	    provider: "curseforge" | "modrinth",
+	    projectId: string | number
 	) {
-		if (!versionPicker) return;
-		const vp = versionPicker;
-		setVersionPicker(null);
-
-		const activeTargetId = addContentOpen && profileInstance ? profileInstance.id : targetInstanceId;
-		const activeKind: "mods" | "resourcepacks" | "shaders" =
-			vp.kind === "resourcepacks" ? "resourcepacks" : vp.kind === "shaders" ? "shaders" : "mods";
-
-		if (provider === "curseforge") {
-			const modId = Number(projectId);
-			const file = picked.raw;
-
-			if (mode === "download") {
-				const itemKey = `cf-dl:${modId}:${file.id}`;
-				if (isKeyRunning(itemKey)) return;
-				const taskId = createTaskId();
-				addTask({
-					id: taskId,
-					itemKey,
-					title: vp.projectTitle,
-					subtitle: picked.displayName,
-					kind: "file",
-					status: "running",
-					stage: "download",
-					message: tr("detail.downloading")
-				});
-				try {
-					const r = await window.launcher.downloadCurseForgeFile({
-						taskId,
-						url: file.downloadUrl || undefined,
-						modId,
-						fileId: file.id,
-						fileName: file.fileName,
-						projectName: vp.projectTitle,
-						kind: vp.kind
-					});
-					patchTask(taskId, {
-						status: "done",
-						stage: "done",
-						message: tr("detail.savedNamed", { name: r.fileName }),
-						finishedAt: Date.now()
-					});
-					triggerNotice(
-						r.provider === "modrinth"
-							? tr("detail.savedRescued", { path: r.path })
-							: tr("detail.savedFile", { path: r.path })
-					);
-				} catch (e: any) {
-					if (isCancelErr(e)) {
-						patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() });
-						return;
-					}
-					const msg = e?.message || tr("downloads.downloadError");
-					patchTask(taskId, { status: "error", stage: "error", message: msg, error: msg, finishedAt: Date.now() });
-					triggerError(msg);
-				}
-				return;
-			}
-
-			if (vp.kind === "modpacks") {
-				await startCurseForgeModpackBackground(
-					{
-						id: modId,
-						name: rawProject?.name || vp.projectTitle,
-						logoUrl: rawProject?.logo?.thumbnailUrl || rawProject?.logo?.url || vp.projectLogo,
-						websiteUrl: rawProject?.links?.websiteUrl,
-						summary: rawProject?.summary,
-						description: rawProject?.description
-					},
-					file
-				);
-				return;
-			}
-
-			if (!activeTargetId) return;
-			const itemKey = `cf-inst:${activeTargetId}:${modId}:${file.id}`;
-			if (isKeyRunning(itemKey)) return;
-			const targetInst = instances.find(x => x.id === activeTargetId);
-			const taskId = createTaskId();
-			addTask({
-				id: taskId,
-				itemKey,
-				title: vp.projectTitle,
-				subtitle: tr("detail.subtitleIn", { name: targetInst?.meta?.name || activeTargetId }),
-				kind: "content",
-				status: "running",
-				stage: "download",
-				message: tr("detail.installing2")
-			});
-			try {
-				const r = await window.launcher.installToInstance({
-					taskId,
-					url: file.downloadUrl || undefined,
-					modId,
-					fileId: file.id,
-					fileName: file.fileName,
-					instanceId: activeTargetId,
-					kind: activeKind,
-					modMeta:
-						activeKind === "mods"
-							? {
-									modId,
-									fileId: file.id,
-									modName: rawProject?.name || vp.projectTitle,
-									author: rawProject?.authors?.[0]?.name,
-									summary: rawProject?.summary,
-									logoUrl: rawProject?.logo?.url || vp.projectLogo,
-									websiteUrl: rawProject?.links?.websiteUrl,
-									displayName: picked.displayName,
-									fileDate: picked.date
-								}
-							: undefined
-				});
-				await refreshInstances();
-				if (activeProfileIdRef.current === activeTargetId) {
-					await loadProfileContent(activeTargetId, true);
-				}
-				patchTask(taskId, {
-					status: "done",
-					stage: "done",
-					message: tr("detail.installedTo", { name: r.fileName }),
-					finishedAt: Date.now(),
-					instanceId: activeTargetId
-				});
-				triggerNotice(
-					r.provider === "modrinth"
-						? tr("detail.installedRescued", { name: r.fileName })
-						: tr("detail.installedTo", { name: r.fileName })
-				);
-			} catch (e: any) {
-				if (isCancelErr(e)) {
-					patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() });
-					return;
-				}
-				const msg = e?.message || tr("detail.installFailed");
-				patchTask(taskId, { status: "error", stage: "error", message: msg, error: msg, finishedAt: Date.now() });
-				triggerError(msg);
-			}
-			return;
-		}
-
-		// --- Modrinth ---
-		const mrProjId = String(projectId);
-
-		if (mode === "download") {
-			if (!picked.downloadUrl) {
-				triggerError(tr("downloads.downloadError"));
-				return;
-			}
-			const itemKey = `mr-ver-dl:${mrProjId}:${picked.id}`;
-			if (isKeyRunning(itemKey)) return;
-			const taskId = createTaskId();
-			addTask({
-				id: taskId,
-				itemKey,
-				title: vp.projectTitle,
-				subtitle: picked.fileName,
-				kind: "file",
-				status: "running",
-				stage: "download",
-				message: tr("detail.downloading")
-			});
-			try {
-				const r = await window.launcher.downloadModrinthVersion({
-					taskId,
-					url: picked.downloadUrl,
-					fileName: picked.fileName,
-					projectName: vp.projectTitle,
-					kind: kindToMrType(vp.kind)
-				});
-				patchTask(taskId, {
-					status: "done",
-					stage: "done",
-					message: tr("detail.savedNamed", { name: r.fileName }),
-					finishedAt: Date.now()
-				});
-				triggerNotice(tr("detail.savedFile", { path: r.path }));
-			} catch (e: any) {
-				if (isCancelErr(e)) {
-					patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() });
-					return;
-				}
-				const msg = e?.message || tr("detail.downloadFailed");
-				patchTask(taskId, { status: "error", stage: "error", message: msg, error: msg, finishedAt: Date.now() });
-				triggerError(msg);
-			}
-			return;
-		}
-
-		if (vp.kind === "modpacks") {
-			await startModrinthModpackBackground(mrProjId, vp.projectTitle, picked.id);
-			return;
-		}
-
-		if (!activeTargetId) return;
-		const itemKey = `mr-ver-inst:${mrProjId}:${picked.id}`;
-		if (isKeyRunning(itemKey)) return;
-		const targetInst = instances.find(x => x.id === activeTargetId);
-		const taskId = createTaskId();
-		addTask({
-			id: taskId,
-			itemKey,
-			title: vp.projectTitle,
-			subtitle: tr("detail.subtitleIn", { name: targetInst?.meta?.name || activeTargetId }),
-			kind: "content",
-			status: "running",
-			stage: "download",
-			message: tr("detail.downloadingMr")
-		});
-		try {
-			const r = await window.launcher.installModrinthToProfile({
-				taskId,
-				instanceId: activeTargetId,
-				projectId: mrProjId,
-				versionId: picked.id,
-				kind: activeKind
-			});
-			await refreshInstances();
-			if (activeProfileIdRef.current === activeTargetId) {
-				await loadProfileContent(activeTargetId, true);
-			}
-			patchTask(taskId, {
-				status: "done",
-				stage: "done",
-				message: tr("detail.installedTo", { name: r.fileName }),
-				finishedAt: Date.now(),
-				instanceId: activeTargetId
-			});
-			triggerNotice(tr("detail.installedTo", { name: r.fileName }));
-		} catch (e: any) {
-			if (isCancelErr(e)) {
-				patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() });
-				return;
-			}
-			const msg = e?.message || tr("detail.installFailed");
-			patchTask(taskId, { status: "error", stage: "error", message: msg, error: msg, finishedAt: Date.now() });
-			triggerError(msg);
-		}
+	    if (!versionPicker) return;
+	    const vp = versionPicker;
+	    setVersionPicker(null);
+	
+	    const activeTargetId = addContentOpen && profileInstance ? profileInstance.id : targetInstanceId;
+	    const activeKind: "mods" | "resourcepacks" | "shaders" =
+	        vp.kind === "resourcepacks" ? "resourcepacks" : vp.kind === "shaders" ? "shaders" : "mods";
+	
+	    if (provider === "curseforge") {
+	        const modId = Number(projectId);
+	        const file = picked.raw;
+		
+	        if (mode === "download") {
+	            const itemKey = `cf-dl:${modId}:${file.id}`;
+	            if (isKeyRunning(itemKey)) return;
+	            const taskId = createTaskId();
+	            addTask({
+	                id: taskId,
+	                itemKey,
+	                title: vp.projectTitle,
+	                subtitle: picked.displayName,
+	                kind: "file",
+	                status: "running",
+	                stage: "download",
+	                message: tr("detail.downloading")
+	            });
+	            try {
+	                const r = await window.launcher.downloadCurseForgeFile({
+	                    taskId,
+	                    url: file.downloadUrl || undefined,
+	                    modId,
+	                    fileId: file.id,
+	                    fileName: file.fileName,
+	                    projectName: vp.projectTitle,
+	                    kind: vp.kind
+	                });
+	                patchTask(taskId, {
+	                    status: "done",
+	                    stage: "done",
+	                    message: tr("detail.savedNamed", { name: r.fileName }),
+	                    finishedAt: Date.now()
+	                });
+	                triggerNotice(
+	                    r.provider === "modrinth"
+	                        ? tr("detail.savedRescued", { path: r.path })
+	                        : tr("detail.savedFile", { path: r.path })
+	                );
+	            } catch (e: any) {
+	                if (isCancelErr(e)) {
+	                    patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() });
+	                    return;
+	                }
+	                const msg = e?.message || tr("downloads.downloadError");
+	                patchTask(taskId, { status: "error", stage: "error", message: msg, error: msg, finishedAt: Date.now() });
+	                triggerError(msg);
+	            }
+	            return;
+	        }
+		
+	        if (vp.kind === "modpacks") {
+	            await startCurseForgeModpackBackground(
+	                {
+	                    id: modId,
+	                    name: rawProject?.name || vp.projectTitle,
+	                    logoUrl: rawProject?.logo?.thumbnailUrl || rawProject?.logo?.url || vp.projectLogo,
+	                    websiteUrl: rawProject?.links?.websiteUrl,
+	                    summary: rawProject?.summary,
+	                    description: rawProject?.description
+	                },
+	                file
+	            );
+	            return;
+	        }
+		
+	        if (!activeTargetId) {
+	            toast.warning(tr("common.error"), tr("catalog.selectProfileFirst"));
+	            return;
+	        }
+	        const itemKey = `cf-inst:${activeTargetId}:${modId}:${file.id}`;
+	        if (isKeyRunning(itemKey)) return;
+	        const targetInst = instances.find(x => x.id === activeTargetId);
+	        const taskId = createTaskId();
+	        addTask({
+	            id: taskId,
+	            itemKey,
+	            title: vp.projectTitle,
+	            subtitle: tr("detail.subtitleIn", { name: targetInst?.meta?.name || activeTargetId }),
+	            kind: "content",
+	            status: "running",
+	            stage: "download",
+	            message: tr("detail.installing2")
+	        });
+	        try {
+	            const r = await window.launcher.installToInstance({
+	                taskId,
+	                url: file.downloadUrl || undefined,
+	                modId,
+	                fileId: file.id,
+	                fileName: file.fileName,
+	                instanceId: activeTargetId,
+	                kind: activeKind,
+	                modMeta:
+	                    activeKind === "mods"
+	                        ? {
+	                                modId,
+	                                fileId: file.id,
+	                                modName: rawProject?.name || vp.projectTitle,
+	                                author: rawProject?.authors?.[0]?.name,
+	                                summary: rawProject?.summary,
+	                                logoUrl: rawProject?.logo?.url || vp.projectLogo,
+	                                websiteUrl: rawProject?.links?.websiteUrl,
+	                                displayName: picked.displayName,
+	                                fileDate: picked.date
+	                            }
+	                        : undefined
+	            });
+	            await refreshInstances();
+	            if (activeProfileIdRef.current === activeTargetId) {
+	                await loadProfileContent(activeTargetId, true);
+	            }
+	            patchTask(taskId, {
+	                status: "done",
+	                stage: "done",
+	                message: tr("detail.installedTo", { name: r.fileName }),
+	                finishedAt: Date.now(),
+	                instanceId: activeTargetId
+	            });
+	            triggerNotice(
+	                r.provider === "modrinth"
+	                    ? tr("detail.installedRescued", { name: r.fileName })
+	                    : tr("detail.installedTo", { name: r.fileName })
+	            );
+				
+	            if (activeKind === "mods") {
+	                void window.launcher.resolveDependencies({
+						instanceId: activeTargetId,
+						provider: "curseforge", // или "modrinth"
+						modId,                  // или projectId: mrProjId
+						fileId: file.id,        // или versionId: picked.id
+						includeOptional: true
+					}).then(plan => {
+	                    if (plan.items.length > 0) {
+	                        setDepsModal({
+	                            instanceId: activeTargetId,
+	                            title: tr("deps.missingPrompt", { name: vp.projectTitle }),
+	                            plan
+	                        });
+	                    }
+	                }).catch(() => {});
+	            }
+	        } catch (e: any) {
+	            if (isCancelErr(e)) {
+	                patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() });
+	                return;
+	            }
+	            const msg = e?.message || tr("detail.installFailed");
+	            patchTask(taskId, { status: "error", stage: "error", message: msg, error: msg, finishedAt: Date.now() });
+	            triggerError(msg);
+	        }
+	        return;
+	    }
+	
+	    // --- Modrinth ---
+	    const mrProjId = String(projectId);
+	
+	    if (mode === "download") {
+	        if (!picked.downloadUrl) {
+	            triggerError(tr("downloads.downloadError"));
+	            return;
+	        }
+	        const itemKey = `mr-ver-dl:${mrProjId}:${picked.id}`;
+	        if (isKeyRunning(itemKey)) return;
+	        const taskId = createTaskId();
+	        addTask({
+	            id: taskId,
+	            itemKey,
+	            title: vp.projectTitle,
+	            subtitle: picked.fileName,
+	            kind: "file",
+	            status: "running",
+	            stage: "download",
+	            message: tr("detail.downloading")
+	        });
+	        try {
+	            const r = await window.launcher.downloadModrinthVersion({
+	                taskId,
+	                url: picked.downloadUrl,
+	                fileName: picked.fileName,
+	                projectName: vp.projectTitle,
+	                kind: kindToMrType(vp.kind)
+	            });
+	            patchTask(taskId, {
+	                status: "done",
+	                stage: "done",
+	                message: tr("detail.savedNamed", { name: r.fileName }),
+	                finishedAt: Date.now()
+	            });
+	            triggerNotice(tr("detail.savedFile", { path: r.path }));
+	        } catch (e: any) {
+	            if (isCancelErr(e)) {
+	                patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() });
+	                return;
+	            }
+	            const msg = e?.message || tr("detail.downloadFailed");
+	            patchTask(taskId, { status: "error", stage: "error", message: msg, error: msg, finishedAt: Date.now() });
+	            triggerError(msg);
+	        }
+	        return;
+	    }
+	
+	    if (vp.kind === "modpacks") {
+	        await startModrinthModpackBackground(mrProjId, vp.projectTitle, picked.id);
+	        return;
+	    }
+	
+	    if (!activeTargetId) {
+	        toast.warning(tr("common.error"), tr("catalog.selectProfileFirst"));
+	        return;
+	    }
+	    const itemKey = `mr-ver-inst:${mrProjId}:${picked.id}`;
+	    if (isKeyRunning(itemKey)) return;
+	    const targetInst = instances.find(x => x.id === activeTargetId);
+	    const taskId = createTaskId();
+	    addTask({
+	        id: taskId,
+	        itemKey,
+	        title: vp.projectTitle,
+	        subtitle: tr("detail.subtitleIn", { name: targetInst?.meta?.name || activeTargetId }),
+	        kind: "content",
+	        status: "running",
+	        stage: "download",
+	        message: tr("detail.downloadingMr")
+	    });
+	    try {
+	        const r = await window.launcher.installModrinthToProfile({
+	            taskId,
+	            instanceId: activeTargetId,
+	            projectId: mrProjId,
+	            versionId: picked.id,
+	            kind: activeKind
+	        });
+	        await refreshInstances();
+	        if (activeProfileIdRef.current === activeTargetId) {
+	            await loadProfileContent(activeTargetId, true);
+	        }
+	        patchTask(taskId, {
+	            status: "done",
+	            stage: "done",
+	            message: tr("detail.installedTo", { name: r.fileName }),
+	            finishedAt: Date.now(),
+	            instanceId: activeTargetId
+	        });
+	        triggerNotice(tr("detail.installedTo", { name: r.fileName }));
+		
+	        // === NEW: автопроверка зависимостей (Modrinth) ===
+	        if (activeKind === "mods") {
+	            void window.launcher.resolveDependencies({
+	                instanceId: activeTargetId,
+	                provider: "modrinth",
+	                projectId: mrProjId,
+	                versionId: picked.id,
+					includeOptional: true
+	            }).then(plan => {
+	                if (plan.items.length > 0) {
+	                    setDepsModal({
+	                        instanceId: activeTargetId,
+	                        title: tr("deps.missingPrompt", { name: vp.projectTitle }),
+	                        plan
+	                    });
+	                }
+	            }).catch(() => {});
+	        }
+	    } catch (e: any) {
+	        if (isCancelErr(e)) {
+	            patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() });
+	            return;
+	        }
+	        const msg = e?.message || tr("detail.installFailed");
+	        patchTask(taskId, { status: "error", stage: "error", message: msg, error: msg, finishedAt: Date.now() });
+	        triggerError(msg);
+	    }
 	}
 
 	const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => { try { return localStorage.getItem("fl_sidebar_collapsed") === "1"; } catch { return false; } });
@@ -1222,7 +1269,7 @@ export default function App() {
 		recommendedJvmArgs: "-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC",
 		recommendedAnimationsMode: "full"
 	};
-	const [defaultJvmArgs, setDefaultJvmArgs] = useState(""), [autoOpenLogs, setAutoOpenLogs] = useState(false), [customResolution, setCustomResolution] = useState(false);
+	const [defaultJvmArgs, setDefaultJvmArgs] = useState(""), [autoOpenLogs, setAutoOpenLogs] = useState(false), [minimizeToTray, setMinimizeToTray] = useState(true), [customResolution, setCustomResolution] = useState(false);
 	const [gameWidth, setGameWidth] = useState(1280), [gameHeight, setGameHeight] = useState(720);
 	const [preferredSource, setPreferredSource] = useState<Provider>("curseforge");
 	const [downloadConcurrency, setDownloadConcurrency] = useState(4);
@@ -1277,7 +1324,7 @@ export default function App() {
 	const catAutoLoadLockRef = useRef(false), acAutoLoadLockRef = useRef(false), filesAutoLoadLockRef = useRef(false);
 	const [profileTab, setProfileTab] = useState<ProfileTab>("mods"), [profileInstance, setProfileInstance] = useState<InstalledInstance | null>(null);
 	const [profileMods, setProfileMods] = useState<ProfileModItem[]>([]), [profileResourcepacks, setProfileResourcepacks] = useState<ProfileAssetItem[]>([]), [profileShaderpacks, setProfileShaderpacks] = useState<ProfileAssetItem[]>([]);
-	const [profileLoading, setProfileLoading] = useState(false), [checkingUpdates, setCheckingUpdates] = useState(false), [updatingModFile, setUpdatingModFile] = useState<string | null>(null);
+	const [profileLoading, setProfileLoading] = useState(false), [checkingUpdates, setCheckingUpdates] = useState(false);
 	const [modSearchFilter, setModSearchFilter] = useState(""), [assetSearchFilter, setAssetSearchFilter] = useState(""), [instSearchFilter, setInstSearchFilter] = useState(""), [logSearchFilter, setLogSearchFilter] = useState("");
 	const instSearchRef = useRef<HTMLInputElement | null>(null), modSearchRef = useRef<HTMLInputElement | null>(null), assetSearchRef = useRef<HTMLInputElement | null>(null), logSearchRef = useRef<HTMLInputElement | null>(null), logPreRef = useRef<HTMLPreElement | null>(null), catSearchRef = useRef<HTMLInputElement | null>(null), acSearchRef = useRef<HTMLInputElement | null>(null);
 	const [instMenu, setInstMenu] = useState<{ inst: InstalledInstance; rect: DOMRect } | null>(null), instMenuAnchorRef = useRef<HTMLButtonElement | null>(null), [duplicatingIds, setDuplicatingIds] = useState<string[]>([]);
@@ -1405,8 +1452,15 @@ export default function App() {
 		const itemKey = `app-update:${appUpdate.latestVersion}`; if (isKeyRunning(itemKey)) return;
 		setUpdatingApp(true); const taskId = createTaskId();
 		addTask({ id: taskId, itemKey, title: tr("update.taskTitle", { version: appUpdate.latestVersion }), subtitle: tr("update.taskSubtitle"), kind: "file", status: "running", stage: "download", message: tr("update.taskStart") });
-		try { await window.launcher.installAppUpdate({ taskId, downloadUrl: appUpdate.downloadUrl, assetName: appUpdate.assetName, assetSize: appUpdate.assetSize ?? undefined }); }
-		catch (e: any) {
+		try {
+			await window.launcher.installAppUpdate({
+				taskId,
+				downloadUrl: appUpdate.downloadUrl,
+				assetName: appUpdate.assetName,
+				assetSize: appUpdate.assetSize ?? undefined,
+				assetSha256: appUpdate.assetSha256 ?? undefined
+			});
+		} catch (e: any) {
 			setUpdatingApp(false);
 			if (isCancelErr(e)) { patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("update.cancelled"), finishedAt: Date.now() }); return; }
 			patchTask(taskId, { status: "error", stage: "error", message: e?.message || tr("update.downloadFailed"), error: e?.message, finishedAt: Date.now() });
@@ -1470,7 +1524,7 @@ export default function App() {
 			if (s.systemInfo) setSystemInfo(s.systemInfo); if (s.language) void setLang(s.language);
 			setCustomJavaPaths(s.customJavaPaths || {}); setHasMsaClientId(Boolean(s.hasMsaClientId)); setEulaAccepted(Boolean(s.eulaNoticeAccepted));
 			setPlayerName(s.playerName || "Player"); setDefaultRamMb(s.defaultRamMb || 4096); setDefaultJvmArgs(s.defaultJvmArgs || "");
-			setAutoOpenLogs(Boolean(s.autoOpenLogs)); setCustomResolution(Boolean(s.customResolution)); setGameWidth(s.gameWidth || 1280); setGameHeight(s.gameHeight || 720);
+			setAutoOpenLogs(Boolean(s.autoOpenLogs)); setMinimizeToTray(s.minimizeToTray !== false); setCustomResolution(Boolean(s.customResolution)); setGameWidth(s.gameWidth || 1280); setGameHeight(s.gameHeight || 720);
 			setPreferredSource(s.preferredSource || "curseforge"); setDownloadConcurrency(s.downloadConcurrency || 4); setAccountMode(s.accountMode || "offline");
 			setUseElySkins(s.useElySkins !== false); setAnimationsMode(s.animationsMode || "full"); setAnimationSpeed(s.animationSpeed || "normal"); setAmbientOrbits(s.ambientOrbits !== false);
 		}).catch(() => {});
@@ -1481,6 +1535,7 @@ export default function App() {
 	const activeRuntimeTask = useMemo(() => runningTasks.find(t => t.kind === "runtime"), [runningTasks]);
 	const avgTaskProgress = useMemo(() => runningTasks.length ? Math.round(runningTasks.reduce((a, t) => a + (typeof t.total === "number" && t.total > 0 ? Math.min(100, ((t.completed || 0) / t.total) * 100) : 25), 0) / runningTasks.length) : 0, [runningTasks]);
 
+	const updatableModsCount = useMemo(() => profileMods.filter(m => m.updateAvailable).length, [profileMods]);
 	const filteredMods = useMemo(() => { const q = modSearchFilter.trim().toLowerCase(); return !q ? profileMods : profileMods.filter(m => (m.modName || "").toLowerCase().includes(q) || m.baseName.toLowerCase().includes(q) || (m.author || "").toLowerCase().includes(q)); }, [profileMods, modSearchFilter]);
 
 	const sortedInstances = useMemo(() => {
@@ -1539,7 +1594,7 @@ export default function App() {
 		window.launcher.getSettings().then(s => {
 			setCustomJavaPaths(s.customJavaPaths || {}); setHasKey(s.hasCurseForgeKey); setHasMsaClientId(Boolean(s.hasMsaClientId)); setEulaAccepted(Boolean(s.eulaNoticeAccepted));
 			if (s.systemInfo) setSystemInfo(s.systemInfo); setPlayerName(s.playerName || "Player"); setDefaultRamMb(s.defaultRamMb || 4096); setNewRamMb(s.defaultRamMb || 4096);
-			setDefaultJvmArgs(s.defaultJvmArgs || ""); setAutoOpenLogs(Boolean(s.autoOpenLogs)); setCustomResolution(Boolean(s.customResolution)); setGameWidth(s.gameWidth || 1280); setGameHeight(s.gameHeight || 720);
+			setDefaultJvmArgs(s.defaultJvmArgs || ""); setAutoOpenLogs(Boolean(s.autoOpenLogs)); setMinimizeToTray(s.minimizeToTray !== false); setCustomResolution(Boolean(s.customResolution)); setGameWidth(s.gameWidth || 1280); setGameHeight(s.gameHeight || 720);
 			setPreferredSource(s.preferredSource || "curseforge"); setDownloadConcurrency(s.downloadConcurrency || 4); setAccountMode(s.accountMode || "offline");
 			setUseElySkins(s.useElySkins !== false); setAnimationsMode(s.animationsMode || "full"); setAnimationSpeed(s.animationSpeed || "normal"); setAmbientOrbits(s.ambientOrbits !== false);
 		}).catch(() => {}).finally(() => setBootChecked(true));
@@ -1578,7 +1633,11 @@ export default function App() {
 			if (st.state === "running" || st.state === "stopped" || st.state === "crashed") {
 				setLaunchingIds(prev => prev.filter(id => id !== st.instanceId)); refreshInstances(); refreshRuntimeData();
 				if (activeProfileIdRef.current === st.instanceId) loadProfileContent(st.instanceId, true);
-				if (st.state === "crashed") triggerError(tr("profiles.crashed", { reason: st.message || tr("profiles.crashedCode", { code: st.exitCode }) }));
+				if (st.state === "crashed") {
+					setCrashRefreshTick(t => t + 1);
+					if (activeProfileIdRef.current === st.instanceId) setProfileTab("logs");
+					triggerError(tr("profiles.crashed", { reason: st.message || tr("profiles.crashedCode", { code: st.exitCode }) }));
+				}
 			}
 		});
 		const unsubTray = window.launcher.onTrayNavigate(target => {
@@ -1589,13 +1648,12 @@ export default function App() {
 
 	useEffect(() => { const el = logPreRef.current; if (!el) return; if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight; }, [gameLogs, profileTab, activeProfileId]);
 	useEffect(() => { fetchLoaderVersions(selLoader, selMcVersion, setLoaderVersionOpts, setSelLoaderVersion, setLoaderOptsLoading); }, [selLoader, selMcVersion]);
-	useEffect(() => { if (settingsOpen) window.launcher.getSettings().then(s => { if (s.systemInfo) setSystemInfo(s.systemInfo); setHasMsaClientId(Boolean(s.hasMsaClientId)); setEulaAccepted(Boolean(s.eulaNoticeAccepted)); }).catch(() => {}); }, [settingsOpen]);
+	useEffect(() => { if (settingsOpen) window.launcher.getSettings().then(s => { if (s.systemInfo) setSystemInfo(s.systemInfo); setHasMsaClientId(Boolean(s.hasMsaClientId)); setEulaAccepted(Boolean(s.eulaNoticeAccepted)); setMinimizeToTray(s.minimizeToTray !== false); }).catch(() => {}); }, [settingsOpen]);
 	useEffect(() => { if (createOpen) fetchLoaderVersions(newLoader, newMcVersion, setNewLoaderOpts, setNewLoaderVersion, setNewLoaderLoading); }, [createOpen, newLoader, newMcVersion]);
 	useEffect(() => { if (addContentOpen) loadAddContentCategories(acKind, acSource); }, [addContentOpen, acKind, acSource]);
 	useEffect(() => { if (addContentOpen) runAddContentSearch(false); }, [addContentOpen, acSource, acKind, acSortField, acUseLoader, acUseVersion, acSelectedCatKeys]);
 	useEffect(() => { if (page === "catalog" && catalogSource !== "modpackindex") loadCatalogCategories(kind, catalogSource); }, [page, kind, catalogSource]);
 
-	// Автопоиск при изменении MPI-фильтров на странице каталога сборок
 	useEffect(() => {
 		if (!mpiInitRef.current) { mpiInitRef.current = true; return; }
 		if (page !== "catalog" || kind !== "modpacks") return;
@@ -1678,30 +1736,6 @@ export default function App() {
 		finally { if (seq === acSearchSeqRef.current) { setAcLoading(false); setAcLoadingMore(false); } }
 	}
 
-	async function handleQuickInstallFromBrowser(entry: CatalogEntry) {
-		if (!profileInstance || entry.provider === "modpackindex") return;
-		const itemKey = `ac:${entry.provider}:${profileInstance.id}:${entry.id}`; if (isKeyRunning(itemKey)) return;
-		const taskId = createTaskId(), profName = profileInstance.meta?.name || profileInstance.name;
-		addTask({ id: taskId, itemKey, title: entry.title, subtitle: tr("detail.subtitleIn", { name: profName }), kind: "content", status: "running", stage: "download", message: tr("detail.compatVersion") });
-		try {
-			if (entry.provider === "modrinth") {
-				const res = await window.launcher.installModrinthToProfile({ taskId, instanceId: profileInstance.id, projectId: String(entry.id), kind: acKind, mcVersion: acUseVersion ? profileInstance.meta?.minecraftVersion : undefined, modLoader: acUseLoader ? profileInstance.runtimeStatus?.loaderType : undefined });
-				patchTask(taskId, { status: "done", stage: "done", message: tr("detail.installedTo", { name: res.displayName }), finishedAt: Date.now(), instanceId: profileInstance.id });
-				triggerNotice(tr("detail.installedMrNamed", { profile: profName, name: res.displayName }));
-			} else {
-				const res = await window.launcher.installProjectToProfile({ taskId, instanceId: profileInstance.id, projectId: Number(entry.id), kind: acKind, mcVersion: acUseVersion ? profileInstance.meta?.minecraftVersion : undefined, modLoader: acUseLoader ? profileInstance.runtimeStatus?.loaderType : undefined });
-				patchTask(taskId, { status: "done", stage: "done", message: tr("detail.installedTo", { name: res.displayName || res.fileName }), finishedAt: Date.now(), instanceId: profileInstance.id });
-				triggerNotice(res.provider === "modrinth" ? tr("detail.installedRescuedNamed", { profile: profName, name: res.displayName || res.fileName }) : tr("detail.installedToNamed", { profile: profName, name: res.displayName || res.fileName }));
-			}
-			if (activeProfileIdRef.current === profileInstance.id) await loadProfileContent(profileInstance.id, true);
-			await refreshInstances();
-		} catch (e: any) {
-			if (isCancelErr(e)) { patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() }); return; }
-			patchTask(taskId, { status: "error", stage: "error", message: e.message || tr("detail.installContentFailed"), error: e.message || tr("detail.installContentFailed"), finishedAt: Date.now() });
-			triggerError(e.message || tr("detail.installContentFailed"));
-		}
-	}
-
 	function changeInstancesView(m: CatalogView) { setInstancesView(m); setInstViewMenuOpen(false); try { localStorage.setItem("fl_instances_view", m); } catch {} }
 	function changeInstancesTileSize(px: number) { const c = Math.max(200, Math.min(360, Math.round(px))); setInstancesTileSize(c); try { localStorage.setItem("fl_instances_tile_size", String(c)); } catch {} }
 	function changeInstancesSort(k: ProfileSortKey) { const d = PROFILE_SORT_OPTIONS.find(o => o.id === k)?.defaultDir || "desc"; setInstSortBy(k); setInstSortDir(d); setInstSortMenuOpen(false); try { localStorage.setItem("fl_instances_sort_by", k); localStorage.setItem("fl_instances_sort_dir", d); } catch {} }
@@ -1775,16 +1809,7 @@ export default function App() {
 			setCheckingUpdates(false);
 		}
 	}
-	async function handleUpdateMod(mod: ProfileModItem) {
-		if (!activeProfileId || updatingModFile) return; if (mod.latestProvider === "modrinth" ? !mod.latestVersionId : !mod.modId || !mod.latestFileId) return;
-		setUpdatingModFile(mod.fileName);
-		try {
-			const updated = await window.launcher.updateInstanceMod({ instanceId: activeProfileId, fileName: mod.fileName, provider: mod.latestProvider || mod.provider, modId: mod.modId, newFileId: mod.latestFileId, newVersionId: mod.latestVersionId });
-			const prev = new Map(profileMods.filter(m => m.fileName !== mod.fileName && m.updateAvailable).map(m => [m.baseName, m]));
-			setProfileMods(updated.map(item => { const old = prev.get(item.baseName); if (!old || (item.fileId && item.fileId !== old.fileId) || (item.modrinthVersionId && item.modrinthVersionId !== old.modrinthVersionId)) return item; return { ...item, updateAvailable: true, latestProvider: old.latestProvider, latestVersionId: old.latestVersionId, latestFileId: old.latestFileId, latestFileName: old.latestFileName, latestDisplayName: old.latestDisplayName, latestDownloadUrl: old.latestDownloadUrl }; }));
-			await refreshInstances(); triggerNotice(tr("profile.mods.updated", { name: mod.modName || mod.baseName }));
-		} catch (e: any) { triggerError(e.message || tr("profile.mods.updateFailed")); } finally { setUpdatingModFile(null); }
-	}
+
 	async function handleToggleAsset(folder: "mods" | "resourcepacks" | "shaderpacks", fileName: string) { if (!activeProfileId) return; try { await window.launcher.toggleInstanceAsset({ instanceId: activeProfileId, folder, fileName }); await loadProfileContent(activeProfileId, true); await refreshInstances(); } catch (e: any) { triggerError(e.message || tr("profile.asset.toggleFailed")); } }
 	async function handleDeleteAsset(folder: "mods" | "resourcepacks" | "shaderpacks", fileName: string) { if (!activeProfileId || !window.confirm(tr("profile.asset.confirmDelete", { name: fileName }))) return; try { await window.launcher.deleteInstanceAsset({ instanceId: activeProfileId, folder, fileName }); await loadProfileContent(activeProfileId, true); await refreshInstances(); } catch (e: any) { triggerError(e.message || tr("profile.asset.deleteFailed")); } }
 	async function handleImportAsset(folder: "mods" | "resourcepacks" | "shaderpacks") { if (!activeProfileId) return; try { const r = await window.launcher.importInstanceAsset({ instanceId: activeProfileId, folder }); if (r.imported > 0) { await loadProfileContent(activeProfileId, true); await refreshInstances(); triggerNotice(tr("profile.asset.added", { n: r.imported })); } } catch (e: any) { triggerError(e.message || tr("profile.asset.addFailed")); } }
@@ -1883,13 +1908,13 @@ export default function App() {
 	) {
 		const el = e.currentTarget;
 		if (el.dataset.failed === "2") return;
-	
+
 		if (fallbackUrl && el.dataset.failed !== "1" && el.getAttribute("src") !== fallbackUrl) {
 			el.dataset.failed = "1";
 			el.src = fallbackUrl;
 			return;
 		}
-	
+
 		el.dataset.failed = "2";
 		el.style.display = "none";
 	}
@@ -1912,7 +1937,7 @@ export default function App() {
 			logoUrl: it.logo?.thumbnailUrl || it.logo?.url, summary: it.summary, downloads: Number(it.downloadCount || 0), dateModified: it.dateModified,
 			isFeatured: Boolean(it.isFeatured), categories: (it.categories || []).slice(0, 4).map((c: any) => c.name),
 			sizeLabel: lf?.fileLength ? `${(lf.fileLength / 1024 / 1024).toFixed(1)} MB` : "CurseForge",
-			cfRestricted: cfRestricted,
+			cfRestricted,
 			raw: { id: it.id, classId: it.classId, name: it.name, summary: it.summary, logo: it.logo?.thumbnailUrl || it.logo?.url ? { url: it.logo?.thumbnailUrl || it.logo?.url } : undefined, authors: it.authors?.[0]?.name ? [{ name: it.authors[0].name }] : undefined, downloadCount: it.downloadCount }
 		};
 	}
@@ -2137,36 +2162,6 @@ export default function App() {
 		} catch (e: any) { if (isCancelErr(e)) { patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() }); return; } patchTask(taskId, { status: "error", stage: "error", message: e.message || tr("detail.installFailed"), error: e.message, finishedAt: Date.now() }); triggerError(e.message || tr("detail.installFailed")); }
 	}
 
-	async function handleCardDownload(item: Item, targetKind: string, gameVer?: string) {
-		const itemKey = `card-cf-dl:${item.id}`; if (isKeyRunning(itemKey)) return; const taskId = createTaskId();
-		addTask({ id: taskId, itemKey, title: item.name, subtitle: tr("detail.downloadingLatest"), kind: "file", status: "running", stage: "download", message: tr("detail.downloading") });
-		try { const r = await window.launcher.downloadLatestCurseForgeFile({ taskId, projectId: item.id, projectName: item.name, kind: targetKind, gameVersion: gameVer || undefined }); patchTask(taskId, { status: "done", stage: "done", message: tr("detail.savedNamed", { name: r.fileName }), finishedAt: Date.now() }); triggerNotice(r.provider === "modrinth" ? tr("detail.savedRescued", { path: r.path }) : tr("detail.savedFile", { path: r.path })); }
-		catch (e: any) { if (isCancelErr(e)) { patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() }); return; } patchTask(taskId, { status: "error", stage: "error", message: e.message || tr("detail.downloadFailed"), error: e.message, finishedAt: Date.now() }); triggerError(e.message || tr("detail.downloadFailed")); }
-	}
-
-	async function handleMrCardDownload(mrItem: any, targetKind: Kind | "mods" | "resourcepacks" | "shaders", gameVer?: string) {
-		const pid = mrItem.project_id || mrItem.id, itemKey = `card-mr-dl:${pid}`; if (isKeyRunning(itemKey)) return; const taskId = createTaskId();
-		addTask({ id: taskId, itemKey, title: mrItem.title || mrItem.slug || pid, subtitle: tr("detail.downloadingMr2"), kind: "file", status: "running", stage: "download", message: tr("detail.downloading") });
-		try { const r = await window.launcher.downloadLatestModrinth({ taskId, projectId: pid, projectName: mrItem.title || mrItem.slug || pid, projectType: kindToMrType(targetKind), gameVersion: gameVer || undefined }); patchTask(taskId, { status: "done", stage: "done", message: tr("detail.savedNamed", { name: r.fileName }), finishedAt: Date.now() }); triggerNotice(tr("detail.savedMr", { path: r.path })); }
-		catch (e: any) { if (isCancelErr(e)) { patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() }); return; } patchTask(taskId, { status: "error", stage: "error", message: e.message || tr("detail.downloadMrFailed"), error: e.message, finishedAt: Date.now() }); triggerError(e.message || tr("detail.downloadMrFailed")); }
-	}
-
-	async function handleCardInstallToSelectedProfile(item: Item, targetKind: "mods" | "resourcepacks" | "shaders") {
-		if (!targetInstanceId) return; const itemKey = `card-cf-inst:${targetInstanceId}:${item.id}`; if (isKeyRunning(itemKey)) return;
-		const targetInst = instances.find(x => x.id === targetInstanceId), profName = targetInst?.meta?.name || targetInst?.name || targetInstanceId, taskId = createTaskId();
-		addTask({ id: taskId, itemKey, title: item.name, subtitle: tr("detail.subtitleIn", { name: profName }), kind: "content", status: "running", stage: "download", message: tr("detail.installingProfile") });
-		try { const r = await window.launcher.installProjectToProfile({ taskId, instanceId: targetInstanceId, projectId: item.id, kind: targetKind, mcVersion: targetInst?.meta?.minecraftVersion, modLoader: targetInst?.runtimeStatus?.loaderType }); await refreshInstances(); if (activeProfileIdRef.current === targetInstanceId) await loadProfileContent(targetInstanceId, true); patchTask(taskId, { status: "done", stage: "done", message: tr("detail.installedTo", { name: r.displayName || r.fileName }), finishedAt: Date.now(), instanceId: targetInstanceId }); triggerNotice(r.provider === "modrinth" ? tr("detail.installedMrNamed", { profile: profName, name: r.displayName || r.fileName }) : tr("detail.installedToNamed", { profile: profName, name: r.displayName || r.fileName })); }
-		catch (e: any) { if (isCancelErr(e)) { patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() }); return; } patchTask(taskId, { status: "error", stage: "error", message: e.message || tr("detail.installFailed"), error: e.message, finishedAt: Date.now() }); triggerError(e.message || tr("detail.installFailed")); }
-	}
-
-	async function handleMrCardInstallToSelectedProfile(mrItem: any, targetKind: "mods" | "resourcepacks" | "shaders") {
-		const pid = mrItem.project_id || mrItem.id; if (!targetInstanceId) return; const itemKey = `card-mr-inst:${targetInstanceId}:${pid}`; if (isKeyRunning(itemKey)) return;
-		const targetInst = instances.find(x => x.id === targetInstanceId), profName = targetInst?.meta?.name || targetInst?.name || targetInstanceId, taskId = createTaskId();
-		addTask({ id: taskId, itemKey, title: mrItem.title || pid, subtitle: tr("detail.installingMrProfile", { name: profName }), kind: "content", status: "running", stage: "download", message: tr("detail.installingProfile") });
-		try { const r = await window.launcher.installModrinthToProfile({ taskId, instanceId: targetInstanceId, projectId: pid, kind: targetKind, mcVersion: targetInst?.meta?.minecraftVersion, modLoader: targetInst?.runtimeStatus?.loaderType }); await refreshInstances(); if (activeProfileIdRef.current === targetInstanceId) await loadProfileContent(targetInstanceId, true); patchTask(taskId, { status: "done", stage: "done", message: tr("detail.installedTo", { name: r.displayName }), finishedAt: Date.now(), instanceId: targetInstanceId }); triggerNotice(tr("detail.installedMrNamed", { profile: profName, name: r.displayName })); }
-		catch (e: any) { if (isCancelErr(e)) { patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() }); return; } patchTask(taskId, { status: "error", stage: "error", message: e.message || tr("detail.installMrFailed"), error: e.message, finishedAt: Date.now() }); triggerError(e.message || tr("detail.installMrFailed")); }
-	}
-
 	async function handleImportModpack() {
 		if (importingZip) return; setImportingZip(true); let picked: { filePath: string; fileName: string } | null = null;
 		try { picked = await window.launcher.pickModpackFile(); } catch (e: any) { triggerError(e.message || tr("detail.importPickFailed")); } finally { setImportingZip(false); }
@@ -2206,17 +2201,6 @@ export default function App() {
 		} catch (e: any) { if (isCancelErr(e)) { patchTask(taskId, { status: "cancelled", stage: "cancelled", message: tr("downloads.cancelled"), finishedAt: Date.now() }); return; } patchTask(taskId, { status: "error", stage: "error", message: e.message || tr("detail.packMrFailed"), error: e.message, finishedAt: Date.now() }); triggerError(e.message || tr("detail.packMrFailed")); }
 	}
 
-	async function handleCardInstallModpack(item: Item) {
-		if (isKeyRunning(`cf-pack-prep:${item.id}`) || tasks.some(t => t.status === "running" && t.itemKey?.startsWith(`cf-pack:${item.id}:`))) return;
-		try {
-			const [detailRes, filesRes] = await Promise.allSettled([window.launcher.getCurseForgeDetails(item.id), window.launcher.getCurseForgeFiles({ modId: item.id, index: 0, pageSize: 15 })]);
-			const fullDet = detailRes.status === "fulfilled" ? detailRes.value?.data : null, list: any[] = filesRes.status === "fulfilled" ? filesRes.value?.data || [] : [];
-			const matching = (version && list.find(f => Array.isArray(f.gameVersions) && f.gameVersions.includes(version))) || list[0];
-			if (!matching) throw new Error(tr("detail.noPackFile"));
-			await startCurseForgeModpackBackground({ id: item.id, name: fullDet?.name || item.name, logoUrl: fullDet?.logo?.url || item.logo?.url, websiteUrl: fullDet?.links?.websiteUrl, summary: fullDet?.summary || item.summary, description: fullDet?.description }, matching);
-		} catch (e: any) { triggerError(e.message || tr("detail.packStartFailed")); }
-	}
-	async function handleMrCardInstallModpack(mrItem: any) { const pid = mrItem.project_id || mrItem.id; await startModrinthModpackBackground(pid, mrItem.title || mrItem.slug || pid); }
 	async function installModpack(file: any) { if (!selected) return; await startCurseForgeModpackBackground({ id: selected.id, name: details?.name || selected.name, logoUrl: details?.logo?.thumbnailUrl || details?.logo?.url || selected.logo?.url, websiteUrl: details?.links?.websiteUrl, summary: details?.summary || selected.summary, description: details?.description || undefined }, file); }
 	async function openFolder(id: string, sub?: "mods" | "resourcepacks" | "shaderpacks") { try { await window.launcher.openInstanceFolder({ id, sub }); } catch (e: any) { triggerError(e.message || tr("profiles.openFolderFailed")); } }
 
@@ -2496,6 +2480,26 @@ export default function App() {
 												<div className="searchbox compact-search"><Search size={15} /><input ref={modSearchRef} value={modSearchFilter} onChange={e => setModSearchFilter(e.target.value)} placeholder={tr("profile.mods.search")} />{modSearchFilter ? <button type="button" className="search-clear" onClick={() => setModSearchFilter("")} title={tr("common.clear")}><X size={13} /></button> : <span className="search-kbd">Ctrl K</span>}</div>
 												<button className="ghost-btn" onClick={() => handleImportAsset("mods")}><Download size={14} />{tr("profile.mods.addJar")}</button>
 												<button className="download-btn" disabled={checkingUpdates || profileMods.length === 0} onClick={handleCheckModUpdates}><RefreshCw size={14} className={checkingUpdates ? "spin-icon" : ""} />{checkingUpdates ? tr("profile.mods.checking") : tr("profile.mods.check")}</button>
+												<button
+													className="ghost-btn"
+													disabled={profileMods.length === 0}
+													onClick={() => setDepsModal({ instanceId: profileInstance.id })}
+												>
+													<Blocks size={14} />
+													{tr("deps.checkButton")}
+												</button>
+												{updatableModsCount > 0 && (
+													<button
+														className="download-btn"
+														onClick={() => {
+															setUpdateModalFocusFile(null);
+															setUpdateModalOpen(true);
+														}}
+													>
+														<Download size={14} />
+														{tr("profile.mods.updateAll", { n: updatableModsCount })}
+													</button>
+												)}
 												<button className="ghost-btn" onClick={() => openFolder(profileInstance.id, "mods")}><FolderCog size={14} />{tr("profile.mods.folder")}</button>
 											</div>
 											{profileInstance.meta && (profileInstance.meta.restrictedFiles.length > 0 || profileInstance.meta.failedFiles.length > 0) && (
@@ -2508,7 +2512,18 @@ export default function App() {
 														<div className="asset-info"><div className="asset-title-line"><b>{mod.modName || mod.baseName}</b>{mod.provider === "modrinth" && <span className="tag-mr">MODRINTH</span>}{!mod.enabled && <span className="tag-off">{tr("profile.asset.off")}</span>}{mod.updateAvailable && <span className="tag-update">{tr("profile.asset.update", { name: mod.latestDisplayName || "" })}</span>}</div><span>{mod.fileName} · {fmtSize(mod.sizeBytes)}{mod.author ? ` · ${mod.author}` : ""}</span></div>
 														<div className="asset-actions">
 															{(mod.modId || mod.modrinthProjectId) && <button className="ghost-btn" title={tr("profile.asset.pageTitle")} onClick={() => { if (mod.modrinthProjectId) openModrinthProject({ project_id: mod.modrinthProjectId, title: mod.modName || mod.baseName, icon_url: mod.logoUrl }); else if (mod.modId) openFiles({ id: mod.modId, classId: 6, name: mod.modName || mod.baseName, summary: mod.summary, logo: mod.logoUrl ? { url: mod.logoUrl } : undefined }); }}><Eye size={14} />{tr("profile.asset.page")}</button>}
-															{mod.updateAvailable && (mod.latestFileId || mod.latestVersionId) && <button className="download-btn" disabled={updatingModFile !== null} onClick={() => handleUpdateMod(mod)}><Download size={14} />{updatingModFile === mod.fileName ? tr("profile.asset.updating") : tr("profile.asset.update2")}</button>}
+															{mod.updateAvailable && (mod.latestFileId || mod.latestVersionId || (mod.availableUpdates && mod.availableUpdates.length > 0)) && (
+																<button
+																	className="download-btn"
+																	onClick={() => {
+																		setUpdateModalFocusFile(mod.fileName);
+																		setUpdateModalOpen(true);
+																	}}
+																>
+																	<Download size={14} />
+																	{tr("profile.asset.update2")}
+																</button>
+															)}
 															<button className={`toggle-btn ${mod.enabled ? "on" : "off"}`} onClick={() => handleToggleAsset("mods", mod.fileName)}><Power size={13} />{mod.enabled ? tr("profile.asset.on") : tr("profile.asset.offBtn")}</button>
 															<button className="ghost-btn" title={tr("profile.asset.delete")} onClick={() => handleDeleteAsset("mods", mod.fileName)}><Trash2 size={14} /></button>
 														</div>
@@ -2618,6 +2633,14 @@ export default function App() {
 										return (
 											<div className="profile-section logs-card">
 												<div className="log-head"><span>{tr("profile.logs.title", { name: profileInstance.meta?.name || profileInstance.name })}</span><div className="searchbox compact-search"><Search size={15} /><input ref={logSearchRef} value={logSearchFilter} onChange={e => setLogSearchFilter(e.target.value)} placeholder={tr("profile.assets.search")} />{logSearchFilter ? <button type="button" className="search-clear" onClick={() => setLogSearchFilter("")} title={tr("common.clear")}><X size={13} /></button> : <span className="search-kbd">Ctrl K</span>}</div><button className="text-btn" onClick={() => setGameLogs(prev => ({ ...prev, [profileInstance.id]: [] }))}>{tr("profile.logs.clear")}</button></div>
+												<CrashAnalyzerPanel
+													instanceId={profileInstance.id}
+													liveLogText={allLogs.join("\n")}
+													refreshTick={crashRefreshTick}
+													onCheckDeps={() => setDepsModal({ instanceId: profileInstance.id })}
+													onNotify={triggerNotice}
+													onError={triggerError}
+												/>
 												<pre className="log-output log-output-tall" ref={logPreRef}>{(shown.length ? shown : [lq ? tr("profile.assets.noMatch") : tr("profile.logs.empty")]).join("\n")}</pre>
 											</div>
 										);
@@ -2675,13 +2698,24 @@ export default function App() {
 												const isMr = entry.provider === "modrinth", isInstalled = acKind === "mods" && (isMr ? instMr.has(String(entry.id)) : instCf.has(Number(entry.id)));
 												const isFav = acFavorites.includes(String(entry.id)), installingThis = isKeyRunning(`ac:${entry.provider}:${profileInstance.id}:${entry.id}`);
 												const downloadingThis = isKeyRunning(isMr ? `card-mr-dl:${entry.id}` : `card-cf-dl:${entry.id}`);
-												return { isMr, isInstalled, isFav, installingThis, downloadingThis, openDetail: () => (isMr ? openModrinthProject(entry.raw) : openFiles(entry.raw)), onDownload: () => (isMr ? handleMrCardDownload(entry.raw, acKind, acUseVersion ? profileInstance.meta?.minecraftVersion : undefined) : handleCardDownload(entry.raw, acKind, acUseVersion ? profileInstance.meta?.minecraftVersion : undefined)) };
+												return { isMr, isInstalled, isFav, installingThis, downloadingThis, openDetail: () => (isMr ? openModrinthProject(entry.raw) : openFiles(entry.raw)) };
 											};
 											return (
 												<>
 													{acView === "tiles" && <div className="cat-tiles-grid" style={{ ["--tile-min" as any]: `${acTileSize}px` }}>{visible.map(entry => { const d = buildAc(entry); return (
 														<div className="cat-tile" key={entry.uid} onClick={d.openDetail}>
-															<div className="cat-tile-media">{entry.logoUrl ? <img src={entry.logoUrl} alt={entry.title} loading="lazy" decoding="async" onError={e => handleCatalogImgError(e, entry.logoFallbackUrl)} /> : <Package size={34} />}{renderSourceBadges(entry, true)}<button type="button" className={`cat-tile-fav ${d.isFav ? "fav" : ""}`} title={tr("catalog.favorite")} onClick={e => { e.stopPropagation(); toggleFavorite(entry.id); }}><Star size={13} /></button><span className={`cat-tile-badge ${entry.isFeatured ? "pop" : "gem"}`}>{entry.isFeatured ? tr("catalog.popular") : tr("catalog.gem")}</span><div className="cat-tile-hover-actions" onClick={e => e.stopPropagation()}><button type="button" className={`cat-tile-act ${d.isInstalled ? "" : "primary"}`} disabled={d.installingThis} onClick={() => openEntryVersionPicker(entry, acKind, "install", profileInstance)}>{d.installingThis ? "..." : d.isInstalled ? tr("catalog.installed") : tr("catalog.install")}</button><button type="button" className="cat-tile-act" title={tr("catalog.downloadFile")} disabled={d.downloadingThis} onClick={() => openEntryVersionPicker(entry, acKind, "download", profileInstance)}><Download size={12} /></button></div></div>
+															<div className="cat-tile-media">
+																{entry.logoUrl ? <img src={entry.logoUrl} alt={entry.title} loading="lazy" decoding="async" onError={e => handleCatalogImgError(e, entry.logoFallbackUrl)} /> : <Package size={34} />}
+																{renderSourceBadges(entry, true)}
+																<button type="button" className={`cat-tile-fav ${d.isFav ? "fav" : ""}`} title={tr("catalog.favorite")} onClick={e => { e.stopPropagation(); toggleFavorite(entry.id); }}><Star size={13} /></button>
+																<span className={`cat-tile-badge ${entry.isFeatured ? "pop" : "gem"}`}>{entry.isFeatured ? tr("catalog.popular") : tr("catalog.gem")}</span>
+																{entry.cfRestricted && (
+																	<span className="cat-tile-cf-lock" title={tr("catalog.cfRestrictedBadge")}>
+																		{entry.altEntry?.provider === "modrinth" ? tr("catalog.cfRestrictedMrOk") : tr("catalog.cfRestrictedWeb")}
+																	</span>
+																)}
+																<div className="cat-tile-hover-actions" onClick={e => e.stopPropagation()}><button type="button" className={`cat-tile-act ${d.isInstalled ? "" : "primary"}`} disabled={d.installingThis} onClick={() => openEntryVersionPicker(entry, acKind, "install", profileInstance)}>{d.installingThis ? "..." : d.isInstalled ? tr("catalog.installed") : tr("catalog.install")}</button><button type="button" className="cat-tile-act" title={tr("catalog.downloadFile")} disabled={d.downloadingThis} onClick={() => openEntryVersionPicker(entry, acKind, "download", profileInstance)}><Download size={12} /></button></div>
+															</div>
 															<div className="cat-tile-body"><b title={entry.title}>{entry.title}</b><div className="cat-tile-sub"><span>{tr("common.by", { name: entry.author })}</span><small>{fmt(entry.downloads)}</small></div></div>
 														</div>
 													); })}</div>}
@@ -2790,23 +2824,13 @@ export default function App() {
 												if (isMpi) { if (entry.raw?.url) window.open(entry.raw.url, "_blank", "noopener,noreferrer"); return; }
 												if (isMr) openModrinthProject(entry.raw); else openFiles(entry.raw);
 											};
-											const ctk = kind === "resourcepacks" ? "resourcepacks" : kind === "shaders" ? "shaders" : "mods";
 											const onInstallAction = () => {
-											  if (isMpi) {
-											    openDetail();
-											    return;
-											  }
-										  
-											  openEntryVersionPicker(entry, kind, "install");
+												if (isMpi) { openDetail(); return; }
+												openEntryVersionPicker(entry, kind, "install");
 											};
-
 											const onDownloadAction = () => {
-											  if (isMpi) {
-											    if (entry.mpiId) void openMpiModsModal(entry.mpiId, entry.title);
-											    return;
-											  }
-										  
-											  openEntryVersionPicker(entry, kind, "download");
+												if (isMpi) { if (entry.mpiId) void openMpiModsModal(entry.mpiId, entry.title); return; }
+												openEntryVersionPicker(entry, kind, "download");
 											};
 											const primaryBusy = kind === "modpacks" ? installingPack : installingContent;
 											const primaryDisabled = isMpi ? false : (kind === "modpacks" ? installingPack : installingContent || !targetInstanceId);
@@ -2821,8 +2845,13 @@ export default function App() {
 															{renderSourceBadges(entry, true)}
 															<button type="button" className={`cat-tile-fav ${d.isFav ? "fav" : ""}`} title={tr("catalog.favorite")} onClick={e => { e.stopPropagation(); toggleFavorite(entry.id); }}><Star size={13} /></button>
 															<span className={`cat-tile-badge ${entry.isFeatured ? "pop" : "gem"}`}>{entry.isFeatured ? tr("catalog.popular") : tr("catalog.gem")}</span>
+															{entry.cfRestricted && (
+																<span className="cat-tile-cf-lock" title={tr("catalog.cfRestrictedBadge")}>
+																	{entry.altEntry?.provider === "modrinth" ? tr("catalog.cfRestrictedMrOk") : tr("catalog.cfRestrictedWeb")}
+																</span>
+															)}
 															<div className="cat-tile-hover-actions" onClick={e => e.stopPropagation()}>
-																{(kind === "modpacks" || instances.length > 0) && <button type="button" className="cat-tile-act primary" disabled={d.primaryDisabled} onClick={d.onInstallAction}>{d.isMpi ? <ExternalLink size={12} /> : kind === "modpacks" ? <Package size={12} /> : <Plus size={12} />}{d.isMpi ? (tr("catalog.mpi.site")) : d.primaryBusy ? "..." : kind === "modpacks" ? tr("catalog.install") : tr("catalog.toProfile")}</button>}
+																{(kind === "modpacks" || instances.length > 0) && <button type="button" className="cat-tile-act primary" disabled={d.primaryDisabled} onClick={d.onInstallAction}>{d.isMpi ? <ExternalLink size={12} /> : kind === "modpacks" ? <Package size={12} /> : <Plus size={12} />}{d.isMpi ? tr("catalog.mpi.site") : d.primaryBusy ? "..." : kind === "modpacks" ? tr("catalog.install") : tr("catalog.toProfile")}</button>}
 																{entry.mpiId && d.isMpi ? <button type="button" className="cat-tile-act" title={tr("catalog.mpi.modsListTitle")} onClick={() => void openMpiModsModal(entry.mpiId!, entry.title)}><Blocks size={12} /></button> : !d.isMpi && <button type="button" className="cat-tile-act" title={tr("catalog.downloadFile")} disabled={d.downloadingFile} onClick={d.onDownloadAction}><Download size={12} /></button>}
 															</div>
 														</div>
@@ -2830,10 +2859,10 @@ export default function App() {
 													</div>
 												); })}</div>}
 												{catView === "table" && <div className="cat-table-wrap"><table className="cat-table"><thead><tr><th>{tr("catalog.col.project")}</th><th>{tr("catalog.col.categories")}</th><th>{tr("catalog.col.downloads")}</th><th>{tr("catalog.col.updated")}</th><th style={{ textAlign: "right" }}>{tr("catalog.col.actions")}</th></tr></thead><tbody>{visibleList.map(entry => { const d = buildAct(entry); return (
-													<tr key={entry.uid} onClick={d.openDetail}><td><div className="cat-table-proj"><div className="cat-table-icon">{entry.logoUrl ? <img src={entry.logoUrl} alt={entry.title} loading="lazy" decoding="async" onError={e => handleCatalogImgError(e, entry.logoFallbackUrl)} /> : <Package size={16} />}</div><div className="cat-table-title"><div className="cat-table-title-line"><b>{entry.title}</b>{renderSourceBadges(entry)}</div><span>{tr("common.by", { name: entry.author })}</span></div></div></td><td><div className="cat-table-tags">{entry.categories.slice(0, 2).map((t, i) => <span key={`${t}-${i}`}>{t}</span>)}</div></td><td className="cat-table-num">{fmt(entry.downloads)}</td><td className="cat-table-num">{entry.dateModified ? new Date(entry.dateModified).toLocaleDateString(locale) : "—"}</td><td onClick={e => e.stopPropagation()}><div className="cat-table-actions"><button type="button" className={`ac-fav-btn ${d.isFav ? "fav" : ""}`} onClick={() => toggleFavorite(entry.id)} title={tr("catalog.favorite")}><Star size={14} /></button>{entry.mpiId && <button type="button" className="ghost-btn" title={tr("catalog.mpi.modsListTitle")} onClick={() => void openMpiModsModal(entry.mpiId!, entry.title)}><Blocks size={13} /></button>}{(kind === "modpacks" || instances.length > 0) && <button type="button" className="download-btn" disabled={d.primaryDisabled} onClick={d.onInstallAction}>{d.isMpi ? (tr("catalog.mpi.site")) : d.primaryBusy ? "..." : kind === "modpacks" ? tr("catalog.install") : tr("catalog.toProfile")}</button>}{!d.isMpi && <button type="button" className="ghost-btn" title={tr("catalog.downloadFile")} disabled={d.downloadingFile} onClick={d.onDownloadAction}><Download size={13} /></button>}</div></td></tr>
+													<tr key={entry.uid} onClick={d.openDetail}><td><div className="cat-table-proj"><div className="cat-table-icon">{entry.logoUrl ? <img src={entry.logoUrl} alt={entry.title} loading="lazy" decoding="async" onError={e => handleCatalogImgError(e, entry.logoFallbackUrl)} /> : <Package size={16} />}</div><div className="cat-table-title"><div className="cat-table-title-line"><b>{entry.title}</b>{renderSourceBadges(entry)}</div><span>{tr("common.by", { name: entry.author })}</span></div></div></td><td><div className="cat-table-tags">{entry.categories.slice(0, 2).map((t, i) => <span key={`${t}-${i}`}>{t}</span>)}</div></td><td className="cat-table-num">{fmt(entry.downloads)}</td><td className="cat-table-num">{entry.dateModified ? new Date(entry.dateModified).toLocaleDateString(locale) : "—"}</td><td onClick={e => e.stopPropagation()}><div className="cat-table-actions"><button type="button" className={`ac-fav-btn ${d.isFav ? "fav" : ""}`} onClick={() => toggleFavorite(entry.id)} title={tr("catalog.favorite")}><Star size={14} /></button>{entry.mpiId && <button type="button" className="ghost-btn" title={tr("catalog.mpi.modsListTitle")} onClick={() => void openMpiModsModal(entry.mpiId!, entry.title)}><Blocks size={13} /></button>}{(kind === "modpacks" || instances.length > 0) && <button type="button" className="download-btn" disabled={d.primaryDisabled} onClick={d.onInstallAction}>{d.isMpi ? tr("catalog.mpi.site") : d.primaryBusy ? "..." : kind === "modpacks" ? tr("catalog.install") : tr("catalog.toProfile")}</button>}{!d.isMpi && <button type="button" className="ghost-btn" title={tr("catalog.downloadFile")} disabled={d.downloadingFile} onClick={d.onDownloadAction}><Download size={13} /></button>}</div></td></tr>
 												); })}</tbody></table></div>}
 												{catView === "list" && <div className="ac-list">{visibleList.map(entry => { const d = buildAct(entry); return (
-													<div className="ac-row" key={entry.uid}><div className="ac-row-logo" onClick={d.openDetail}>{entry.logoUrl ? <img src={entry.logoUrl} alt={entry.title} loading="lazy" decoding="async" onError={e => handleCatalogImgError(e, entry.logoFallbackUrl)} /> : <Package size={30} />}<span className={`ac-badge ${entry.isFeatured ? "pop" : "gem"}`}>{entry.isFeatured ? tr("catalog.popular") : tr("catalog.gem")}</span></div><div className="ac-row-main"><div className="ac-row-title-line"><b onClick={d.openDetail}>{entry.title}</b>{renderSourceBadges(entry)}<span className="ac-row-author">{tr("common.by", { name: entry.author })}</span><button type="button" className={`ac-fav-btn ${d.isFav ? "fav" : ""}`} onClick={() => toggleFavorite(entry.id)} title={tr("catalog.favorite")}><Star size={13} /></button></div><p className="ac-row-summary">{entry.summary || tr("catalog.noSummary")}</p><div className="ac-row-tags">{entry.categories.map((c, idx) => <span key={`${c}-${idx}`}>{c}</span>)}</div><div className="ac-row-meta"><span>{tr("catalog.downloadsCount", { n: fmt(entry.downloads) })}</span><span>·</span><span>{entry.dateModified ? new Date(entry.dateModified).toLocaleDateString(locale) : "—"}</span><span>·</span><span>{entry.sizeLabel}</span></div></div><div className="ac-row-actions">{(kind === "modpacks" || instances.length > 0) && <button type="button" className="cf-play-btn ac-install-btn" disabled={d.primaryDisabled} onClick={d.onInstallAction}>{d.isMpi ? (tr("catalog.mpi.open")) : d.primaryBusy ? tr("catalog.installing") : kind === "modpacks" ? tr("catalog.install") : tr("catalog.toProfile")}</button>}<div className="ac-row-sub-actions">{entry.mpiId && <button type="button" className="ghost-btn" onClick={() => void openMpiModsModal(entry.mpiId!, entry.title)}><Blocks size={13} />{tr("catalog.mpi.modsShort")}</button>}{!d.isMpi && <><button type="button" className="ghost-btn" disabled={d.downloadingFile} onClick={d.onDownloadAction}><Download size={13} />{d.downloadingFile ? "..." : tr("catalog.download")}</button><button type="button" className="ghost-btn" onClick={d.openDetail}>{tr("catalog.versions")}</button></>}</div></div></div>
+													<div className="ac-row" key={entry.uid}><div className="ac-row-logo" onClick={d.openDetail}>{entry.logoUrl ? <img src={entry.logoUrl} alt={entry.title} loading="lazy" decoding="async" onError={e => handleCatalogImgError(e, entry.logoFallbackUrl)} /> : <Package size={30} />}<span className={`ac-badge ${entry.isFeatured ? "pop" : "gem"}`}>{entry.isFeatured ? tr("catalog.popular") : tr("catalog.gem")}</span></div><div className="ac-row-main"><div className="ac-row-title-line"><b onClick={d.openDetail}>{entry.title}</b>{renderSourceBadges(entry)}<span className="ac-row-author">{tr("common.by", { name: entry.author })}</span><button type="button" className={`ac-fav-btn ${d.isFav ? "fav" : ""}`} onClick={() => toggleFavorite(entry.id)} title={tr("catalog.favorite")}><Star size={13} /></button></div><p className="ac-row-summary">{entry.summary || tr("catalog.noSummary")}</p><div className="ac-row-tags">{entry.categories.map((c, idx) => <span key={`${c}-${idx}`}>{c}</span>)}</div><div className="ac-row-meta"><span>{tr("catalog.downloadsCount", { n: fmt(entry.downloads) })}</span><span>·</span><span>{entry.dateModified ? new Date(entry.dateModified).toLocaleDateString(locale) : "—"}</span><span>·</span><span>{entry.sizeLabel}</span></div></div><div className="ac-row-actions">{(kind === "modpacks" || instances.length > 0) && <button type="button" className="cf-play-btn ac-install-btn" disabled={d.primaryDisabled} onClick={d.onInstallAction}>{d.isMpi ? tr("catalog.mpi.open") : d.primaryBusy ? tr("catalog.installing") : kind === "modpacks" ? tr("catalog.install") : tr("catalog.toProfile")}</button>}<div className="ac-row-sub-actions">{entry.mpiId && <button type="button" className="ghost-btn" onClick={() => void openMpiModsModal(entry.mpiId!, entry.title)}><Blocks size={13} />{tr("catalog.mpi.modsShort")}</button>}{!d.isMpi && <><button type="button" className="ghost-btn" disabled={d.downloadingFile} onClick={d.onDownloadAction}><Download size={13} />{d.downloadingFile ? "..." : tr("catalog.download")}</button><button type="button" className="ghost-btn" onClick={d.openDetail}>{tr("catalog.versions")}</button></>}</div></div></div>
 												); })}</div>}
 												{hasMore && <div className="load-more-wrap"><div ref={catSentinelRef} className="scroll-sentinel" aria-hidden="true" /><button className="load-more" disabled={catLoadingMore} onClick={() => searchCatalog({ append: true })}>{catLoadingMore ? tr("catalog.loadingMore") : tr("catalog.loadMore")} <ChevronDown size={15} /></button></div>}
 											</>
@@ -3017,15 +3046,22 @@ export default function App() {
 			{settingsOpen && (
 				<SettingsModal
 					initialTab={settingsTab} autoOpenAuth={autoOpenAuth} onAutoOpenAuthConsumed={() => setAutoOpenAuth(false)} onClose={closeSettingsModal}
-					values={{ defaultRamMb, defaultJvmArgs, autoOpenLogs, customResolution, gameWidth, gameHeight, preferredSource, downloadConcurrency, useElySkins, animationsMode, animationSpeed, ambientOrbits }}
+					values={{ defaultRamMb, defaultJvmArgs, autoOpenLogs, minimizeToTray, customResolution, gameWidth, gameHeight, preferredSource, downloadConcurrency, useElySkins, animationsMode, animationSpeed, ambientOrbits }}
 					customJavaPaths={customJavaPaths} onCustomJavaChange={setCustomJavaPaths} systemInfo={systemInfo} effectiveSys={effectiveSys}
 					hasMsaClientId={hasMsaClientId} eulaAccepted={eulaAccepted} accountsState={accountsState} sidebarAccountName={sidebarAccountName} sidebarAccountSub={sidebarAccountSub} activeProvider={activeAccount?.provider || accountMode}
 					onSnoozeUpdate={snoozeUpdate} onSkipUpdate={skipUpdateVersion}
 					onSaveDraft={async next => {
+						const prevSource = preferredSource;
 						const saved = await window.launcher.updateSettings(next);
-						setDefaultRamMb(saved.defaultRamMb); setDefaultJvmArgs(saved.defaultJvmArgs); setAutoOpenLogs(Boolean(saved.autoOpenLogs)); setCustomResolution(Boolean(saved.customResolution));
-						setGameWidth(saved.gameWidth || 1280); setGameHeight(saved.gameHeight || 720); setPreferredSource(saved.preferredSource || "curseforge"); setCatalogSource(saved.preferredSource || "curseforge");
-						setAcSource(saved.preferredSource || "curseforge"); setDownloadConcurrency(saved.downloadConcurrency || 4); setUseElySkins(saved.useElySkins !== false);
+						setDefaultRamMb(saved.defaultRamMb); setDefaultJvmArgs(saved.defaultJvmArgs); setAutoOpenLogs(Boolean(saved.autoOpenLogs)); setMinimizeToTray(saved.minimizeToTray !== false); setCustomResolution(Boolean(saved.customResolution));
+						setGameWidth(saved.gameWidth || 1280); setGameHeight(saved.gameHeight || 720);
+						const nextSource = saved.preferredSource || "curseforge";
+						setPreferredSource(nextSource);
+						if (nextSource !== prevSource) {
+							setCatalogSource(nextSource);
+							setAcSource(nextSource);
+						}
+						setDownloadConcurrency(saved.downloadConcurrency || 4); setUseElySkins(saved.useElySkins !== false);
 						setAnimationsMode(saved.animationsMode || "full"); setAnimationSpeed(saved.animationSpeed || "normal"); setAmbientOrbits(saved.ambientOrbits !== false);
 					}}
 					onChangeLanguage={async (nextLang: AppLanguage) => { void setLang(nextLang); try { await window.launcher.updateSettings({ language: nextLang }); toast.success(tr("toast.langUpdated"), tr("toast.langUpdatedMsg", { name: languages.find(l => l.code === nextLang)?.nativeName || nextLang })); } catch (e: any) { triggerError(e?.message || tr("common.error")); } }}
@@ -3049,7 +3085,7 @@ export default function App() {
 			{instMenu && (
 				<InstanceActionsMenu
 					inst={instMenu.inst} anchorRect={instMenu.rect} animMode={animationsMode} duplicating={duplicatingIds.includes(instMenu.inst.id)} onClose={() => closeInstMenu(true)}
-					onAction={a => { const inst = instMenu.inst; if (a === "folder") openFolder(inst.id); else if (a === "duplicate") handleDuplicateInstance(inst); else if (a === "shortcut") handleCreateShortcut(inst); else if (a === "settings") openProfilePage(inst, "settings"); else if (a === "delete") handleDeleteInstance(inst); }}
+					onAction={a => { const inst = instMenu.inst; if (a === "folder") openFolder(inst.id); else if (a === "duplicate") handleDuplicateInstance(inst); else if (a === "shortcut") handleCreateShortcut(inst); else if (a === "settings") openProfilePage(inst, "settings"); else if (a === "export") setExportInstanceId(inst.id); else if (a === "delete") handleDeleteInstance(inst); }}
 					onPickIcon={() => handlePickInstanceIcon(instMenu.inst)} onResetIcon={() => handleResetInstanceIcon(instMenu.inst)}
 				/>
 			)}
@@ -3106,6 +3142,31 @@ export default function App() {
 						if (okCount > 0) triggerNotice(tr("profile.mods.updatedCount", { n: okCount }));
 						if (failCount > 0) triggerError(tr("profile.mods.updateFailedCount", { n: failCount }));
 					}}
+				/>
+			)}
+			{depsModal && (
+				<DependenciesModal
+					instanceId={depsModal.instanceId}
+					title={depsModal.title}
+					initialPlan={depsModal.plan}
+					onClose={() => setDepsModal(null)}
+					onInstalled={() => {
+						void refreshInstances();
+						if (activeProfileIdRef.current === depsModal.instanceId) {
+							void loadProfileContent(depsModal.instanceId, true);
+						}
+					}}
+					onNotify={triggerNotice}
+					onError={triggerError}
+				/>
+			)}
+
+			{exportInstanceId && (
+				<ExportModpackModal
+					instanceId={exportInstanceId}
+					onClose={() => setExportInstanceId(null)}
+					onNotify={triggerNotice}
+					onError={triggerError}
 				/>
 			)}
 			{bootChecked && !eulaAccepted && <EulaGate onAccept={async () => { await window.launcher.updateSettings({ eulaNoticeAccepted: true }); setEulaAccepted(true); triggerNotice(tr("settings.about.eulaAccepted")); }} onLanguageChange={async (nextLang: AppLanguage) => { void setLang(nextLang); try { await window.launcher.updateSettings({ language: nextLang }); } catch {} }} />}

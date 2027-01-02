@@ -7,6 +7,8 @@ use std::time::UNIX_EPOCH;
 use flate2::read::GzDecoder;
 use regex::Regex;
 
+use crate::l10n;
+
 static ANSI_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
 static MOD_NOISE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)voice\s*chat").unwrap());
 static LEVEL_PREP_RE: LazyLock<Regex> =
@@ -18,7 +20,7 @@ static CONNECT_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static MP_DISCONNECT_RE: LazyLock<Regex> = LazyLock::new(|| {
 	Regex::new(
-		r"(?i)(Disconnected from|Disconnected:|Connection reset|Connection lost|Internal Exception|Timed out|Server closed|Failed to (connect|login)|Unable to connect)",
+		r"(?i)(Disconnected from|Disconnected:|Connection lost|Lost connection:|Server closed|Failed to (connect to the server|login)|Unable to connect to|Kicked by)",
 	)
 	.unwrap()
 });
@@ -35,18 +37,18 @@ pub enum GameActivity {
 
 pub fn activity_to_rpc_state(activity: Option<&GameActivity>, show_server_address: bool) -> String {
 	match activity {
-		None => "Загружается...".to_string(),
-		Some(GameActivity::Menu) => "В главном меню".to_string(),
-		Some(GameActivity::LoadingWorld) => "Загружает мир...".to_string(),
+		None => l10n::t("rpc.loading"),
+		Some(GameActivity::Menu) => l10n::t("rpc.menu"),
+		Some(GameActivity::LoadingWorld) => l10n::t("rpc.loadingWorld"),
 		Some(GameActivity::Singleplayer { world: Some(w) }) => {
-			format!("Одиночная игра • «{w}»")
+			l10n::f("rpc.singleplayerWorld", &[("world", w.clone())])
 		}
-		Some(GameActivity::Singleplayer { world: None }) => "Одиночная игра".to_string(),
+		Some(GameActivity::Singleplayer { world: None }) => l10n::t("rpc.singleplayer"),
 		Some(GameActivity::Multiplayer { server }) => {
 			if show_server_address {
-				format!("На сервере {server}")
+				l10n::f("rpc.multiplayerServer", &[("server", server.clone())])
 			} else {
-				"На сервере".to_string()
+				l10n::t("rpc.multiplayer")
 			}
 		}
 	}
@@ -141,7 +143,10 @@ impl GameActivityTracker {
 			return None;
 		}
 
-		if lower.contains("sound engine started") || lower.contains("openal initialized") {
+		// Инициализация звука переводит в меню только при первом запуске (иначе F3+T / смена ресурспака сбрасывает статус)
+		if self.activity.is_none()
+			&& (lower.contains("sound engine started") || lower.contains("openal initialized"))
+		{
 			return self.set(GameActivity::Menu);
 		}
 		if lower.contains("stopping ") && STOPPING_SERVER_RE.is_match(line) {
@@ -155,6 +160,8 @@ impl GameActivityTracker {
 			return self.set(GameActivity::Menu);
 		}
 		if matches!(self.activity, Some(GameActivity::Multiplayer { .. }))
+			&& !lower.contains("http://")
+			&& !lower.contains("https://")
 			&& MP_DISCONNECT_RE.is_match(line)
 		{
 			return self.set(GameActivity::Menu);

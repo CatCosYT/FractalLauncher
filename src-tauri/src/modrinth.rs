@@ -4,6 +4,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use futures_util::future::join_all;
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -17,16 +18,14 @@ use zip::ZipArchive;
 
 use crate::runtime::is_zip_symlink;
 use crate::utils::{
-	AppError, download_file, file_matches_sha1, file_matches_sha512, normalize_archive_path,
-	request_json, resolve_safe_sub_path, run_pool, safe_file_name,
+	AppError, USER_AGENT, download_file, file_matches_sha1, file_matches_sha512,
+	normalize_archive_path, request_json, resolve_safe_sub_path, run_pool, safe_file_name,
 };
 
 const MODRINTH_API: &str = "https://api.modrinth.com/v2";
 const MAX_MRPACK_INDEX_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_ICON_CACHE_ENTRIES: usize = 512;
 
-/// Path-segment encoding: keep unreserved `-`, `_`, `.`, `~` unencoded
-/// (as required by RFC 3986 for path segments). Everything else that could
-/// be dangerous in a URL path segment is percent-encoded.
 const PATH_SEG_ENCODE_SET: &AsciiSet = &CONTROLS
 	.add(b' ')
 	.add(b'"')
@@ -46,6 +45,8 @@ const PATH_SEG_ENCODE_SET: &AsciiSet = &CONTROLS
 	.add(b'}');
 
 static CATEGORY_CACHE: LazyLock<Mutex<HashMap<String, Vec<ModrinthCategory>>>> =
+	LazyLock::new(|| Mutex::new(HashMap::new()));
+static ICON_UPGRADE_CACHE: LazyLock<Mutex<HashMap<String, String>>> =
 	LazyLock::new(|| Mutex::new(HashMap::new()));
 
 static MR_ICON_THUMB_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -148,15 +149,10 @@ pub struct ModLoaderRef {
 	pub primary: Option<bool>,
 }
 
-/// Encode a string for use as a *query parameter value*.
-/// Uses NON_ALPHANUMERIC — suitable for `?ids=...` where we want
-/// full encoding of special characters.
 fn encode_seg(s: &str) -> String {
 	utf8_percent_encode(s, NON_ALPHANUMERIC).to_string()
 }
 
-/// Encode a string for use as a *path segment* (e.g. `/project/<id>`).
-/// Preserves unreserved characters `-`, `_`, `.`, `~`.
 fn encode_path_seg(s: &str) -> String {
 	utf8_percent_encode(s, PATH_SEG_ENCODE_SET).to_string()
 }
@@ -220,13 +216,46 @@ pub fn candidate_full_modrinth_icon(url: &str) -> Option<String> {
 async fn head_ok(http: &Client, url: &str) -> bool {
 	match http
 		.head(url)
-		.header("User-Agent", "FractalLauncher/0.6.5 (https://github.com/CatCosYT/FractalLauncher; catcosyt@gmail.com)")
+		.header("User-Agent", USER_AGENT)
+		.timeout(Duration::from_secs(2))
 		.send()
 		.await
 	{
 		Ok(resp) => resp.status().is_success(),
 		Err(_) => false,
 	}
+}
+
+async fn resolve_upgraded_icon(http: &Client, original: &str) -> String {
+	if let Ok(cache) = ICON_UPGRADE_CACHE.lock()
+		&& let Some(hit) = cache.get(original)
+	{
+		return hit.clone();
+	}
+
+	let resolved = match candidate_full_modrinth_icon(original) {
+		Some(png_candidate) if png_candidate != original => {
+			if head_ok(http, &png_candidate).await {
+				png_candidate
+			} else {
+				let webp_candidate = png_candidate.replacen(".png", ".webp", 1);
+				if webp_candidate != original && head_ok(http, &webp_candidate).await {
+					webp_candidate
+				} else {
+					original.to_string()
+				}
+			}
+		}
+		_ => original.to_string(),
+	};
+
+	if let Ok(mut cache) = ICON_UPGRADE_CACHE.lock() {
+		if cache.len() >= MAX_ICON_CACHE_ENTRIES {
+			cache.clear();
+		}
+		cache.insert(original.to_string(), resolved.clone());
+	}
+	resolved
 }
 
 pub async fn upgrade_modrinth_icon_fields(http: &Client, hit: &mut Value) {
@@ -246,20 +275,9 @@ pub async fn upgrade_modrinth_icon_fields(http: &Client, hit: &mut Value) {
 	obj.entry("raw_icon_url".to_string())
 		.or_insert_with(|| Value::String(original.clone()));
 
-	let Some(png_candidate) = candidate_full_modrinth_icon(&original) else {
-		return;
-	};
-	if png_candidate == original {
-		return;
-	}
-
-	if head_ok(http, &png_candidate).await {
-		obj.insert("icon_url".into(), Value::String(png_candidate));
-		return;
-	}
-	let webp_candidate = png_candidate.replacen(".png", ".webp", 1);
-	if webp_candidate != original && head_ok(http, &webp_candidate).await {
-		obj.insert("icon_url".into(), Value::String(webp_candidate));
+	let upgraded = resolve_upgraded_icon(http, &original).await;
+	if upgraded != original {
+		obj.insert("icon_url".into(), Value::String(upgraded));
 	}
 }
 
@@ -270,7 +288,13 @@ pub async fn upgrade_modrinth_search_icons(http: &Client, mut res: Value) -> Val
 
 	let originals: Vec<String> = hits
 		.iter()
-		.map(|h| h.get("icon_url").and_then(|v| v.as_str()).unwrap_or("").to_string())
+		.map(|h| {
+			h.get("icon_url")
+				.and_then(|v| v.as_str())
+				.unwrap_or("")
+				.trim()
+				.to_string()
+		})
 		.collect();
 
 	let mut resolved: Vec<(String, String)> = Vec::with_capacity(originals.len());
@@ -282,12 +306,8 @@ pub async fn upgrade_modrinth_search_icons(http: &Client, mut res: Value) -> Val
 				if original.is_empty() {
 					return (String::new(), String::new());
 				}
-				let mut probe = json!({ "icon_url": original });
-				upgrade_modrinth_icon_fields(&client, &mut probe).await;
-				(
-					probe.get("icon_url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-					probe.get("raw_icon_url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-				)
+				let upgraded = resolve_upgraded_icon(&client, &original).await;
+				(upgraded, original)
 			}
 		});
 		resolved.extend(join_all(handles).await);
@@ -306,8 +326,6 @@ pub async fn upgrade_modrinth_search_icons(http: &Client, mut res: Value) -> Val
 	res
 }
 
-/// Raw search: no icon upgrades. Use this in fallback paths to avoid
-/// hitting the CDN with extra HEAD requests.
 pub async fn search_modrinth_raw(
 	http: &Client,
 	args: &ModrinthSearchArgs,
@@ -315,10 +333,19 @@ pub async fn search_modrinth_raw(
 ) -> Result<Value, AppError> {
 	let mut facets: Vec<Vec<String>> = vec![vec![format!("project_type:{}", args.project_type)]];
 
-	if let Some(gv) = args.game_version.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+	if let Some(gv) = args
+		.game_version
+		.as_deref()
+		.map(str::trim)
+		.filter(|s| !s.is_empty())
+	{
 		facets.push(vec![format!("versions:{gv}")]);
 	}
-	if let Some(ld_raw) = args.mod_loader.as_deref().map(str::trim).filter(|s| !s.is_empty())
+	if let Some(ld_raw) = args
+		.mod_loader
+		.as_deref()
+		.map(str::trim)
+		.filter(|s| !s.is_empty())
 		&& (args.project_type == "mod" || args.project_type == "modpack")
 	{
 		let ld = ld_raw.to_lowercase();
@@ -348,7 +375,12 @@ pub async fn search_modrinth_raw(
 		qs.append_pair("index", index);
 		qs.append_pair("limit", &limit);
 		qs.append_pair("offset", &offset);
-		if let Some(q) = args.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+		if let Some(q) = args
+			.query
+			.as_deref()
+			.map(str::trim)
+			.filter(|s| !s.is_empty())
+		{
 			qs.append_pair("query", q);
 		}
 		qs.finish()
@@ -358,7 +390,6 @@ pub async fn search_modrinth_raw(
 	request_json(http, &url, "", Method::GET, None, cancel).await
 }
 
-/// Search with icon upgrades applied.
 pub async fn search_modrinth(
 	http: &Client,
 	args: &ModrinthSearchArgs,
@@ -377,7 +408,6 @@ pub async fn get_modrinth_project(
 	request_json(http, &url, "", Method::GET, None, cancel).await
 }
 
-/// Fetch a single specific version by its ID (no need to download the whole list).
 pub async fn get_modrinth_version(
 	http: &Client,
 	version_id: &str,
@@ -406,7 +436,10 @@ pub async fn get_modrinth_versions(
 		if let Some(gv) = game_versions
 			&& !gv.is_empty()
 		{
-			qs.append_pair("game_versions", &serde_json::to_string(gv).unwrap_or_default());
+			qs.append_pair(
+				"game_versions",
+				&serde_json::to_string(gv).unwrap_or_default(),
+			);
 			has_q = true;
 		}
 		if has_q {
@@ -415,7 +448,10 @@ pub async fn get_modrinth_versions(
 			String::new()
 		}
 	};
-	let url = format!("{MODRINTH_API}/project/{}/version{query}", encode_path_seg(id_or_slug));
+	let url = format!(
+		"{MODRINTH_API}/project/{}/version{query}",
+		encode_path_seg(id_or_slug)
+	);
 	let val = request_json(http, &url, "", Method::GET, None, cancel).await?;
 	Ok(val.as_array().cloned().unwrap_or_default())
 }
@@ -538,7 +574,11 @@ pub fn pick_modrinth_primary_file(version: &Value) -> Option<ModrinthFile> {
 			f.get("primary").and_then(|v| v.as_bool()) == Some(true)
 				&& f.get("url").and_then(|u| u.as_str()).is_some()
 		})
-		.or_else(|| files.iter().find(|f| f.get("url").and_then(|u| u.as_str()).is_some()))?;
+		.or_else(|| {
+			files
+				.iter()
+				.find(|f| f.get("url").and_then(|u| u.as_str()).is_some())
+		})?;
 	Some(ModrinthFile {
 		url: chosen.get("url")?.as_str()?.to_string(),
 		filename: chosen
@@ -560,10 +600,6 @@ pub fn pick_modrinth_primary_file(version: &Value) -> Option<ModrinthFile> {
 	})
 }
 
-/// Strict version picker: only picks compatible versions by default.
-/// When `allow_incompatible_fallback` is `false` and no compatible
-/// version exists, returns `None` (instead of silently substituting
-/// an unrelated version).
 pub fn pick_best_modrinth_version_strict(
 	versions: &[Value],
 	mc_version: Option<&str>,
@@ -636,15 +672,20 @@ pub fn pick_best_modrinth_version_strict(
 		if r != std::cmp::Ordering::Equal {
 			return r;
 		}
-		let da = a.get("date_published").and_then(|x| x.as_str()).unwrap_or("");
-		let db = b.get("date_published").and_then(|x| x.as_str()).unwrap_or("");
+		let da = a
+			.get("date_published")
+			.and_then(|x| x.as_str())
+			.unwrap_or("");
+		let db = b
+			.get("date_published")
+			.and_then(|x| x.as_str())
+			.unwrap_or("");
 		db.cmp(da)
 	});
 
 	compatible.first().map(|v| (*v).clone())
 }
 
-/// Non-strict variant — allowed to fall back to any version with a file.
 pub fn pick_best_modrinth_version(
 	versions: &[Value],
 	mc_version: Option<&str>,
@@ -653,6 +694,7 @@ pub fn pick_best_modrinth_version(
 	pick_best_modrinth_version_strict(versions, mc_version, loader_type, true)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn find_and_download_from_modrinth_fallback(
 	http: &Client,
 	query_name: &str,
@@ -690,9 +732,12 @@ pub async fn find_and_download_from_modrinth_fallback(
 		offset: Some(0),
 	};
 
-	// Use raw search — avoid CDN HEAD requests during fallback matching.
 	let mut res = search_modrinth_raw(http, &search_args, cancel).await?;
-	let mut hits = res.get("hits").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+	let mut hits = res
+		.get("hits")
+		.and_then(|v| v.as_array())
+		.cloned()
+		.unwrap_or_default();
 
 	if hits.is_empty() && !strict_match && mc_version.is_some() {
 		let broader = ModrinthSearchArgs {
@@ -701,7 +746,11 @@ pub async fn find_and_download_from_modrinth_fallback(
 			..search_args
 		};
 		res = search_modrinth_raw(http, &broader, cancel).await?;
-		hits = res.get("hits").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+		hits = res
+			.get("hits")
+			.and_then(|v| v.as_array())
+			.cloned()
+			.unwrap_or_default();
 	}
 	if hits.is_empty() {
 		return Ok(None);
@@ -751,8 +800,6 @@ pub async fn find_and_download_from_modrinth_fallback(
 		return Ok(None);
 	}
 
-	// Server-side version filtering: apply loader/game-version filters directly
-	// in the Modrinth API call to cut down payload and avoid client-side misses.
 	let loader_filter = if project_type == "mod" {
 		loader_type
 			.map(|l| l.trim().to_lowercase())
@@ -783,13 +830,8 @@ pub async fn find_and_download_from_modrinth_fallback(
 		versions = get_modrinth_versions(http, &project_id, None, None, cancel).await?;
 	}
 
-	// In strict mode, don't silently substitute an incompatible version.
-	let best_ver = pick_best_modrinth_version_strict(
-		&versions,
-		mc_version,
-		loader_type,
-		!strict_match,
-	);
+	let best_ver =
+		pick_best_modrinth_version_strict(&versions, mc_version, loader_type, !strict_match);
 	let Some(best_ver) = best_ver else {
 		return Ok(None);
 	};
@@ -840,7 +882,10 @@ pub async fn find_and_download_from_modrinth_fallback(
 			.and_then(|v| v.as_str())
 			.unwrap_or("")
 			.to_string(),
-		icon_url: chosen.get("icon_url").and_then(|v| v.as_str()).map(String::from),
+		icon_url: chosen
+			.get("icon_url")
+			.and_then(|v| v.as_str())
+			.map(String::from),
 		website_url: format!("https://modrinth.com/{project_type}/{slug}"),
 		version_name: best_ver
 			.get("name")
@@ -1003,7 +1048,8 @@ pub async fn download_mrpack_files(
 		let on_progress = on_progress.clone();
 		async move {
 			let res: Result<(), AppError> = async {
-				let target = resolve_safe_sub_path(&inst_dir, &entry.path).map_err(AppError::Other)?;
+				let target =
+					resolve_safe_sub_path(&inst_dir, &entry.path).map_err(AppError::Other)?;
 				let sha1 = entry.hashes.as_ref().and_then(|h| h.sha1.as_deref());
 				let sha512 = entry.hashes.as_ref().and_then(|h| h.sha512.as_deref());
 
@@ -1042,7 +1088,8 @@ pub async fn download_mrpack_files(
 				installed_c.fetch_add(1, Ordering::Relaxed);
 				if let Some(h) = sha1
 					&& entry.path.starts_with("mods/")
-					&& let Some(fname) = target.file_name().map(|s| s.to_string_lossy().into_owned())
+					&& let Some(fname) =
+						target.file_name().map(|s| s.to_string_lossy().into_owned())
 					&& let Ok(mut map) = sha1_map_c.lock()
 				{
 					map.insert(h.to_lowercase(), fname);

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-	Activity, AlertTriangle, Boxes, Check, CheckCircle2, Coffee, Compass, Copy, Cpu,
-	Download, ExternalLink, FolderCog, FolderOpen, Gauge, HardDrive, Info, ChevronRight,
-	Languages, Layers, Monitor, Palette, RefreshCw, Rocket, RotateCcw, Save,
-	Search, ShieldAlert, Sliders, Sparkles, Terminal, Trash2, Users, X, Zap
+	Activity, AlertTriangle, Boxes, Check, CheckCircle2, ChevronRight, Coffee, Compass, Copy,
+	Cpu, Download, ExternalLink, FolderCog, FolderOpen, Gauge, HardDrive, Info, Languages,
+	Layers, Monitor, Palette, RefreshCw, Rocket, RotateCcw, Save, Search, ShieldAlert, Sliders,
+	Sparkles, Terminal, Trash2, Users, X, Zap
 } from "lucide-react";
 import { copyText } from "../utils/helpers";
 import LanguagePickerModal from "./LanguagePickerModal";
@@ -26,6 +26,7 @@ export type SettingsDraft = {
 	defaultRamMb: number;
 	defaultJvmArgs: string;
 	autoOpenLogs: boolean;
+	minimizeToTray: boolean;
 	customResolution: boolean;
 	gameWidth: number;
 	gameHeight: number;
@@ -172,12 +173,12 @@ export default function SettingsModal(props: Props) {
 	const [updAuto, setUpdAuto] = useState(() => { try { return localStorage.getItem("fl_update_autocheck") !== "0"; } catch { return true; } });
 	const [updSkip, setUpdSkip] = useState(() => { try { return localStorage.getItem("fl_update_skipped") || ""; } catch { return ""; } });
 	const toggleUpdAuto = (val: boolean) => {
-	  setUpdAuto(val);
-	  try { localStorage.setItem("fl_update_autocheck", val ? "1" : "0"); } catch {}
+		setUpdAuto(val);
+		try { localStorage.setItem("fl_update_autocheck", val ? "1" : "0"); } catch {}
 	};
 	const restoreUpdateReminders = () => {
-	  try { localStorage.removeItem("fl_update_skipped"); localStorage.removeItem("fl_update_snooze_until"); } catch {}
-	  setUpdSkip("");
+		try { localStorage.removeItem("fl_update_skipped"); localStorage.removeItem("fl_update_snooze_until"); } catch {}
+		setUpdSkip("");
 	};
 
 	const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -208,6 +209,7 @@ export default function SettingsModal(props: Props) {
 		defaultRamMb: { labelKey: "profile.field.ram", section: "launch" },
 		defaultJvmArgs: { labelKey: "settings.game.jvm", section: "launch" },
 		autoOpenLogs: { labelKey: "settings.game.autoLogs", section: "launch" },
+		minimizeToTray: { labelKey: "settings.game.minimizeToTray", section: "launch" },
 		customResolution: { labelKey: "settings.game.customRes", section: "launch" },
 		gameWidth: { labelKey: "settings.game.width", section: "launch" },
 		gameHeight: { labelKey: "settings.game.height", section: "launch" },
@@ -269,7 +271,7 @@ export default function SettingsModal(props: Props) {
 		{ id: "fxs-jvm", tab: "launch", titleKey: "settings.game.jvm", keys: "jvm args gc g1gc aikar java" },
 		{ id: "fxs-window", tab: "launch", titleKey: "settings.game.window", keys: "resolution разрешение окно window width height 1080 720" },
 		{ id: "fxs-net", tab: "launch", titleKey: "settings.dl.concurrency", keys: "concurrency потоки threads download network" },
-		{ id: "fxs-behavior", tab: "launch", titleKey: "settings.game.behaviour", keys: "logs логи ely skins behaviour" },
+		{ id: "fxs-behavior", tab: "launch", titleKey: "settings.game.behaviour", keys: "logs логи ely skins behaviour tray трей minimize сворачивать" },
 		{ id: "fxs-java", tab: "runtime", titleKey: "settings.rt.javaTitle", keys: "java jre jdk runtime 17 21 8" },
 		{ id: "fxs-loader", tab: "runtime", titleKey: "settings.rt.loaderTitle", keys: "fabric forge neoforge vanilla loader загрузчик" },
 		{ id: "fxs-cores", tab: "runtime", titleKey: "settings.rt.installedCores", keys: "cores ядра versions installed" },
@@ -279,7 +281,7 @@ export default function SettingsModal(props: Props) {
 		{ id: "fxs-about", tab: "about", titleKey: "settings.tab.about", keys: "version версия about license mit" },
 		{ id: "fxs-diag", tab: "about", titleKey: "settings.about.diag", keys: "diagnostics cpu ram report отчёт hardware" },
 		{ id: "fxs-eula", tab: "about", titleKey: "settings.about.eulaTitle", keys: "eula mojang microsoft license notice условия" },
-		{ id: "fxs-update", tab: "about", titleKey: "update.cardTitle", keys: "update обновление version github release автообновление" },
+		{ id: "fxs-update", tab: "about", titleKey: "update.cardTitle", keys: "update обновление version github release автообновление" }
 	];
 
 	const results = useMemo(() => {
@@ -649,7 +651,6 @@ export default function SettingsModal(props: Props) {
 									}
 								/>
 
-									
 								<Card
 									id="fxs-anim"
 									icon={Activity}
@@ -674,7 +675,7 @@ export default function SettingsModal(props: Props) {
 											</button>
 										))}
 									</div>
-									
+
 									<div className="fxs-grid2 fxs-anim-controls">
 										<Field label={t("settings.anim.speed")} changed={changed("animationSpeed")}>
 											<div className="fxs-seg3">
@@ -695,7 +696,7 @@ export default function SettingsModal(props: Props) {
 												))}
 											</div>
 										</Field>
-											
+
 										<div className="fxs-field fxs-field-bottom">
 											<label className="fxs-check fxs-check-boxed">
 												<input
@@ -915,6 +916,11 @@ export default function SettingsModal(props: Props) {
 										<span>{t("settings.game.autoLogs")}</span>
 										{changed("autoOpenLogs") && <i className="fxs-dot" />}
 									</label>
+									<label className="fxs-check">
+										<input type="checkbox" checked={draft.minimizeToTray} onChange={e => setDraft(p => ({ ...p, minimizeToTray: e.target.checked }))} />
+										<span>{t("settings.game.minimizeToTray")}</span>
+										{changed("minimizeToTray") && <i className="fxs-dot" />}
+									</label>
 								</Card>
 							</div>
 						)}
@@ -951,7 +957,7 @@ export default function SettingsModal(props: Props) {
 												const customPath = props.customJavaPaths?.[String(j.majorVersion)]?.trim() || "";
 												const activePath = customPath || (j.installed ? j.javaPath : "");
 												const isReady = Boolean(customPath || j.installed);
-											
+
 												const handlePickCustom = async () => {
 													try {
 														const picked = await window.launcher.pickJavaExecutable();
@@ -962,12 +968,12 @@ export default function SettingsModal(props: Props) {
 														});
 														props.onCustomJavaChange?.(updated.customJavaPaths || {});
 														props.onRefreshRuntime();
-														props.onNotify(`Java ${j.majorVersion}: путь обновлён`);
+														props.onNotify(t("settings.rt.javaPathUpdated", { n: j.majorVersion }));
 													} catch (e: any) {
 														props.onError(e?.message || t("common.error"));
 													}
 												};
-											
+
 												const handleClearCustom = async () => {
 													try {
 														const updated = await window.launcher.setCustomJavaPath({
@@ -976,18 +982,18 @@ export default function SettingsModal(props: Props) {
 														});
 														props.onCustomJavaChange?.(updated.customJavaPaths || {});
 														props.onRefreshRuntime();
-														props.onNotify(`Java ${j.majorVersion}: возвращена встроенная среда`);
+														props.onNotify(t("settings.rt.javaPathReset", { n: j.majorVersion }));
 													} catch (e: any) {
 														props.onError(e?.message || t("common.error"));
 													}
 												};
-											
+
 												return (
 													<div className={`fxs-java-tile ${isReady ? "installed" : ""}`} key={j.component}>
 														<div className="fxs-java-meta">
 															<div className="fxs-java-title-row">
 																<b>Java {j.majorVersion}</b>
-																{customPath && <span className="fxs-badge fxs-badge-msa">Своя</span>}
+																{customPath && <span className="fxs-badge fxs-badge-msa">{t("settings.rt.javaCustom")}</span>}
 															</div>
 															<small className="fxs-mono" title={activePath}>
 																{activePath || t("common.notInstalled")}
@@ -997,7 +1003,7 @@ export default function SettingsModal(props: Props) {
 															<button
 																type="button"
 																className="fxs-mini-btn"
-																title="Выбрать установленную Java (java.exe)"
+																title={t("settings.rt.javaPickExe")}
 																onClick={() => void handlePickCustom()}
 															>
 																<FolderCog size={14} />
@@ -1006,7 +1012,7 @@ export default function SettingsModal(props: Props) {
 																<button
 																	type="button"
 																	className="fxs-mini-btn danger"
-																	title="Сбросить свой путь"
+																	title={t("settings.rt.javaResetPath")}
 																	onClick={() => void handleClearCustom()}
 																>
 																	<RotateCcw size={13} />
@@ -1036,7 +1042,6 @@ export default function SettingsModal(props: Props) {
 									</div>
 								</Card>
 
-										
 								<Card
 									id="fxs-loader"
 									icon={Boxes}
@@ -1106,7 +1111,6 @@ export default function SettingsModal(props: Props) {
 											: `${t("common.install")} ${props.loaderTabs.find(x => x.id === props.selLoader)?.label} (${props.selMcVersion})`}
 									</button>
 								</Card>
-
 
 								<Card id="fxs-cores" icon={Layers} title={t("settings.rt.installedCores")} desc={t("settings.rt.installedCoresDesc")}
 									right={<span className="fxs-count">{props.installedLoaders.length}</span>}>
@@ -1237,95 +1241,95 @@ export default function SettingsModal(props: Props) {
 									</div>
 								</Card>
 								<Card
-								  id="fxs-update"
-								  icon={RefreshCw}
-								  title={t("update.cardTitle")}
-								  desc={t("update.cardDesc")}
-								  right={props.appUpdate?.available
-								    ? props.appUpdate.critical
-								      ? <span className="fxs-badge fxs-badge-danger">{t("update.important")} · v{props.appUpdate.latestVersion}</span>
-								      : <span className="fxs-badge fxs-badge-warn">v{props.appUpdate.latestVersion}</span>
-								    : <span className="fxs-badge fxs-badge-ok">{APP_VERSION_FULL}</span>}
+									id="fxs-update"
+									icon={RefreshCw}
+									title={t("update.cardTitle")}
+									desc={t("update.cardDesc")}
+									right={props.appUpdate?.available
+										? props.appUpdate.critical
+											? <span className="fxs-badge fxs-badge-danger">{t("update.important")} · v{props.appUpdate.latestVersion}</span>
+											: <span className="fxs-badge fxs-badge-warn">v{props.appUpdate.latestVersion}</span>
+										: <span className="fxs-badge fxs-badge-ok">{APP_VERSION_FULL}</span>}
 								>
-								  <div className="fxs-kv">
-								    <div><span>{t("update.current")}</span><b>{APP_VERSION_FULL}</b></div>
-								    <div><span>{t("update.latest")}</span><b>{props.appUpdate?.latestVersion || APP_VERSION}</b></div>
-								    {props.appUpdate?.publishedAt && (
-								      <div><span>{t("update.published")}</span><b>{new Date(props.appUpdate.publishedAt).toLocaleDateString(lang)}</b></div>
-								    )}
-								  </div>
-									
-								  {props.appUpdate?.available && (
-								    props.appUpdate.critical ? (
-								      <div className="fxs-note danger">
-								        <ShieldAlert size={14} />
-								        <span>{t("update.criticalNote")}</span>
-								      </div>
-								    ) : (
-								      <div className="fxs-note info">
-								        <Sparkles size={14} />
-								        <span>{t("update.optionalNote")}</span>
-								      </div>
-								    )
-								  )}
-								
-								  {props.appUpdate?.available && props.appUpdate.body?.trim() && (
-								    <p className="fxs-update-notes">{props.appUpdate.body.trim()}</p>
-								  )}
-								
-								  <label className="fxs-check">
-								    <input type="checkbox" checked={updAuto} onChange={e => toggleUpdAuto(e.target.checked)} />
-								    <span>{t("update.autoCheck")}</span>
-								  </label>
-								
-								  {updSkip && (
-								    <div className="fxs-note warn">
-								      <Info size={14} />
-								      <span>{t("update.skipped", { version: updSkip })}</span>
-								      <button type="button" className="ghost-btn" onClick={restoreUpdateReminders}>
-								        {t("update.restore")}
-								      </button>
-								    </div>
-								  )}
-								
-								  <div className="fxs-folder-btns">
-								    <button type="button" className="ghost-btn" disabled={props.checkingUpdate} onClick={props.onCheckUpdate}>
-								      {props.checkingUpdate ? <div className="spinner-sm" /> : <RefreshCw size={13} />}
-								      {props.checkingUpdate ? t("update.checking") : t("update.check")}
-								    </button>
-								
-								    {props.appUpdate?.available && (props.appUpdate.downloadUrl ? (
-								      <button type="button" className="primary" disabled={props.updatingApp} onClick={props.onInstallUpdate}>
-								        {props.updatingApp ? <div className="spinner-sm" /> : <Download size={14} />}
-								        {props.updatingApp ? t("update.downloading") : t("update.installTo", { version: props.appUpdate.latestVersion })}
-								      </button>
-								    ) : (
-								      <a className="primary" href={props.appUpdate.htmlUrl} target="_blank" rel="noreferrer">
-								        <Download size={14} />{t("update.downloadGitHub")}
-								      </a>
-								    ))}
-								
-								    {props.appUpdate?.available && !props.appUpdate.critical && (
-								      <>
-								        <button type="button" className="ghost-btn" onClick={props.onSnoozeUpdate}>
-								          {t("update.later")}
-								        </button>
-								        <button
-								          type="button"
-								          className="ghost-btn"
-								          onClick={() => { const v = props.appUpdate?.latestVersion; props.onSkipUpdate(); if (v) setUpdSkip(v); }}
-								        >
-								          {t("update.skip", { version: props.appUpdate.latestVersion })}
-								        </button>
-								      </>
-								    )}
-								
-								    {props.appUpdate?.available && (
-								      <a className="ghost-btn" href={props.appUpdate.htmlUrl} target="_blank" rel="noreferrer">
-								        <ExternalLink size={13} />{t("update.openGitHub")}
-								      </a>
-								    )}
-								  </div>
+									<div className="fxs-kv">
+										<div><span>{t("update.current")}</span><b>{APP_VERSION_FULL}</b></div>
+										<div><span>{t("update.latest")}</span><b>{props.appUpdate?.latestVersion || APP_VERSION}</b></div>
+										{props.appUpdate?.publishedAt && (
+											<div><span>{t("update.published")}</span><b>{new Date(props.appUpdate.publishedAt).toLocaleDateString(lang)}</b></div>
+										)}
+									</div>
+
+									{props.appUpdate?.available && (
+										props.appUpdate.critical ? (
+											<div className="fxs-note danger">
+												<ShieldAlert size={14} />
+												<span>{t("update.criticalNote")}</span>
+											</div>
+										) : (
+											<div className="fxs-note info">
+												<Sparkles size={14} />
+												<span>{t("update.optionalNote")}</span>
+											</div>
+										)
+									)}
+
+									{props.appUpdate?.available && props.appUpdate.body?.trim() && (
+										<p className="fxs-update-notes">{props.appUpdate.body.trim()}</p>
+									)}
+
+									<label className="fxs-check">
+										<input type="checkbox" checked={updAuto} onChange={e => toggleUpdAuto(e.target.checked)} />
+										<span>{t("update.autoCheck")}</span>
+									</label>
+
+									{updSkip && (
+										<div className="fxs-note warn">
+											<Info size={14} />
+											<span>{t("update.skipped", { version: updSkip })}</span>
+											<button type="button" className="ghost-btn" onClick={restoreUpdateReminders}>
+												{t("update.restore")}
+											</button>
+										</div>
+									)}
+
+									<div className="fxs-folder-btns">
+										<button type="button" className="ghost-btn" disabled={props.checkingUpdate} onClick={props.onCheckUpdate}>
+											{props.checkingUpdate ? <div className="spinner-sm" /> : <RefreshCw size={13} />}
+											{props.checkingUpdate ? t("update.checking") : t("update.check")}
+										</button>
+
+										{props.appUpdate?.available && (props.appUpdate.downloadUrl ? (
+											<button type="button" className="primary" disabled={props.updatingApp} onClick={props.onInstallUpdate}>
+												{props.updatingApp ? <div className="spinner-sm" /> : <Download size={14} />}
+												{props.updatingApp ? t("update.downloading") : t("update.installTo", { version: props.appUpdate.latestVersion })}
+											</button>
+										) : (
+											<a className="primary" href={props.appUpdate.htmlUrl} target="_blank" rel="noreferrer">
+												<Download size={14} />{t("update.downloadGitHub")}
+											</a>
+										))}
+
+										{props.appUpdate?.available && !props.appUpdate.critical && (
+											<>
+												<button type="button" className="ghost-btn" onClick={props.onSnoozeUpdate}>
+													{t("update.later")}
+												</button>
+												<button
+													type="button"
+													className="ghost-btn"
+													onClick={() => { const v = props.appUpdate?.latestVersion; props.onSkipUpdate(); if (v) setUpdSkip(v); }}
+												>
+													{t("update.skip", { version: props.appUpdate.latestVersion })}
+												</button>
+											</>
+										)}
+
+										{props.appUpdate?.available && (
+											<a className="ghost-btn" href={props.appUpdate.htmlUrl} target="_blank" rel="noreferrer">
+												<ExternalLink size={13} />{t("update.openGitHub")}
+											</a>
+										)}
+									</div>
 								</Card>
 
 								<Card id="fxs-diag" icon={Cpu} title={t("settings.about.diag")}

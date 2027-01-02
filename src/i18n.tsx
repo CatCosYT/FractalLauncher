@@ -103,7 +103,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 		const options = sortOptions(list.languages.map(metaToOption));
 		setLanguages(options.length ? options : LANGUAGE_OPTIONS);
 
-		const wanted = prefer || langRef.current;
+		// При старте источником истины служит list.activeId из settings.json бэкенда
+		const wanted = prefer || list.activeId || langRef.current;
 		const next = options.some(o => o.code === wanted)
 			? wanted
 			: options.some(o => o.code === list.activeId)
@@ -124,9 +125,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 					ru: { name: "Русский", englishName: "Russian", badge: "RU", strings: ru },
 					en: { name: "English", englishName: "English", badge: "EN", strings: en }
 				});
-				if (!cancelled) await refreshMetaAndActive();
+				if (!cancelled) await refreshMetaAndActive(undefined, true);
 			} catch {
-				
 			} finally {
 				if (!cancelled) setReady(true);
 			}
@@ -163,7 +163,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 	const setLang = useCallback(
 		async (code: AppLanguage) => {
 			if (!code || code === langRef.current) return;
-			await ensurePackLoaded(code);
+			await ensurePackLoaded(code, true);
 			setLangState(code);
 			try { localStorage.setItem(LS_LANG, code); } catch {}
 			try {

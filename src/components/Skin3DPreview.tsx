@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import {
-	Aperture, Bone, Bookmark, Box, Camera, Check, Crosshair, FileJson, Footprints,
-	Gauge, Hand, Layers, LayoutGrid, Maximize2, Minimize2, Pause, Play, RefreshCw,
-	RotateCcw, Save, Shield, Shuffle, SlidersHorizontal, Sparkles, Sun, Trash2, Upload,
-	Wind, X, Zap, ArrowUp, ChevronsDown, Music, Waves
+	Aperture, ArrowUp, Bone, Bookmark, Box, Camera, Check, ChevronsDown, Crosshair,
+	FileJson, Footprints, Gauge, Hand, Layers, LayoutGrid, Maximize2, Minimize2, Music,
+	Pause, Play, RefreshCw, RotateCcw, Save, Shield, Shuffle, SlidersHorizontal, Sparkles,
+	Sun, Trash2, Upload, Waves, Wind, X, Zap
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import "../styles/skin3d.css";
@@ -710,7 +710,6 @@ export default function Skin3DPreview({ skinUrl, capeUrl, model = "classic", use
 	const [skinLoading, setSkinLoading] = useState(true);
 	const [full, setFull] = useState(false);
 	const [layout, setLayout] = useState<"wide" | "narrow">("wide");
-	const [, setFps] = useState(60);
 	const patch = useCallback((p: Partial<StudioState>) => setState(s => ({ ...s, ...p })), []);
 	const persistNow = useCallback(() => {
 		try { localStorage.setItem(LS_STATE, JSON.stringify({ state: stateRef.current, camAz: camAzRef.current })); } catch {}
@@ -1060,8 +1059,6 @@ export default function Skin3DPreview({ skinUrl, capeUrl, model = "classic", use
 		let visible = true;
 		let onScreen = true;
 		let prev = performance.now();
-		let fpsEma = 60;
-		let fpsPush = 0;
 		const rateVel = { v: 0 }, tsVel = { v: 0 };
 		const stop = () => { if (running) { cancelAnimationFrame(world.raf); running = false; } };
 		const start = () => {
@@ -1261,8 +1258,6 @@ export default function Skin3DPreview({ skinUrl, capeUrl, model = "classic", use
 				}
 			}
 			renderer.render(scene, camera);
-			fpsEma = fpsEma * 0.9 + (1 / dt) * 0.1;
-			if (now - fpsPush > 600) { fpsPush = now; setFps(Math.round(fpsEma)); }
 		}
 		const onVisibility = () => {
 			visible = !document.hidden;
